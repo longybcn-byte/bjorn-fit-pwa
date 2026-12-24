@@ -50,3 +50,14 @@ ul{margin:6px 0;padding-left:20px}li{margin:4px 0}
 .seg{display:flex;background:var(--card2);border-radius:12px;padding:3px;gap:3px}
 .seg button{flex:1;background:none;color:var(--muted);padding:9px}
 .seg button.active{background:var(--accent);color:#fff}
+
+/* v0.5: splash promocional y visor de ejercicios a pantalla completa */
+#splash{position:fixed;inset:0;background:#101418;z-index:100;display:flex;align-items:center;justify-content:center;opacity:1;transition:opacity .45s ease}
+#splash img{width:100%;height:100%;object-fit:contain;display:block}
+#splash.hide{opacity:0;pointer-events:none}
+img.exercise-click{cursor:zoom-in}
+#viewer{position:fixed;inset:0;background:#000;z-index:90;overflow:hidden;touch-action:none}
+#viewer .viewer-img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;transform-origin:center center;user-select:none;-webkit-user-select:none;-webkit-user-drag:none}
+#viewer .viewer-name{position:absolute;top:calc(10px + env(safe-area-inset-top));left:16px;right:72px;color:#fff;font-size:20px;font-weight:700;text-shadow:0 1px 6px rgba(0,0,0,.8);z-index:2}
+#viewer .viewer-close{position:absolute;top:calc(6px + env(safe-area-inset-top));right:10px;width:44px;height:44px;border-radius:50%;background:rgba(0,0,0,.45);color:#fff;font-size:22px;line-height:1;padding:0;z-index:2}
+#viewer .viewer-hint{position:absolute;bottom:calc(18px + env(safe-area-inset-bottom));left:0;right:0;text-align:center;color:rgba(255,255,255,.75);font-size:13px;text-shadow:0 1px 6px rgba(0,0,0,.8);z-index:2}
