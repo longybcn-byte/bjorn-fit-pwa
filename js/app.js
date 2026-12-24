@@ -1,5 +1,5 @@
 "use strict";
-/* Björn Fit PWA v0.4.0 — datos locales en este dispositivo, sin cuentas ni servidor. */
+/* Björn Fit PWA v0.5.0 — datos locales en este dispositivo, sin cuentas ni servidor. */
 const {recipes: RECIPES, exercises: EXERCISES} = window.BF_DATA;
 const recipeById = id => RECIPES.find(r => r.id === id);
 const exerciseById = id => EXERCISES.find(e => e.id === id);
@@ -292,7 +292,7 @@ async function shareShopping(){
 
 function showExercise(id){
   const e=exerciseById(id); if(!e) return;
-  openSheet(`<img class="hero" src="${exerciseImage(e)}" alt="Imagen del ejercicio ${esc(e.name)}">
+  openSheet(`<img class="hero exercise-click" src="${exerciseImage(e)}" alt="Imagen del ejercicio ${esc(e.name)}. Toca para verla a pantalla completa" onclick="openExerciseViewer('${e.id}')">
     <h2>${esc(e.name)}</h2><p class="sub">${esc(e.muscle)} · ${esc(e.equipment)} · modelo ${S.profile.model==="male"?"masculino":"femenino"}</p>
     <p>${esc(e.instructions)}</p><h3>Claves para principiantes</h3>
     <ul>${e.cues.map(c=>`<li>${esc(c)}</li>`).join("")}</ul>
@@ -305,7 +305,7 @@ function viewEntreno(){
   <div class="seg"><button class="${trainingView==="dias"?"active":""}" onclick="trainingView='dias';render()">Mis días</button>
   <button class="${trainingView==="biblio"?"active":""}" onclick="trainingView='biblio';render()">Biblioteca</button></div><div style="height:12px"></div>`;
   if(trainingView==="biblio"){
-    h+=EXERCISES.map(e=>`<div class="card"><div class="row"><img class="thumb" src="${exerciseImage(e)}" alt="" loading="lazy">
+    h+=EXERCISES.map(e=>`<div class="card"><div class="row"><img class="thumb exercise-click" src="${exerciseImage(e)}" alt="Foto de ${esc(e.name)}. Toca para verla a pantalla completa" loading="lazy" onclick="openExerciseViewer('${e.id}')">
       <div class="grow"><h3>${esc(e.name)}</h3><div class="small-text">${esc(e.muscle)} · ${esc(e.equipment)}</div></div>
       <button class="secondary small" onclick="showExercise('${e.id}')">Cómo se hace</button></div></div>`).join("");
     return h;
@@ -315,7 +315,7 @@ function viewEntreno(){
       <button onclick="startSession('${day.id}')">Empezar</button></div>`;
     day.exercises.forEach((x,i)=>{
       const e=exerciseById(x.exerciseId); if(!e) return;
-      h+=`<div class="row" style="margin-top:12px"><img class="thumb" src="${exerciseImage(e)}" alt="" loading="lazy" onclick="showExercise('${e.id}')">
+      h+=`<div class="row" style="margin-top:12px"><img class="thumb exercise-click" src="${exerciseImage(e)}" alt="Foto de ${esc(e.name)}. Toca para verla a pantalla completa" loading="lazy" onclick="openExerciseViewer('${e.id}')">
         <div class="grow"><h3>${esc(e.name)}</h3><div class="small-text">${esc(e.muscle)} · ${esc(e.equipment)}</div>
         <div class="grid2" style="grid-template-columns:1fr 1fr 1fr;margin-top:6px">
           <label style="margin:0">Series<input type="number" min="1" max="10" value="${x.sets}" onchange="editEx('${day.id}',${i},'sets',this.value)"></label>
@@ -360,7 +360,7 @@ function viewSession(){
   <button class="secondary small" onclick="startTimer(90)">1:30</button><button class="secondary small" onclick="startTimer(120)">2:00</button></div></div>`;
   s.entries.forEach((en,ei)=>{
     const e=exerciseById(en.exerciseId);
-    h+=`<div class="card"><div class="row"><img class="thumb" src="${exerciseImage(e)}" alt="" onclick="showExercise('${e.id}')">
+    h+=`<div class="card"><div class="row"><img class="thumb exercise-click" src="${exerciseImage(e)}" alt="Foto de ${esc(e.name)}. Toca para verla a pantalla completa" onclick="openExerciseViewer('${e.id}')">
       <div class="grow"><h3>${esc(e.name)}</h3><div class="small-text">Descanso ${en.rest} s</div></div>
       <button class="secondary small" onclick="startTimer(${en.rest})">⏱ Descanso</button></div>
       <div class="setrow small-text"><span>Serie</span><span style="text-align:center">kg</span><span style="text-align:center">reps</span><span></span></div>`;
@@ -488,7 +488,7 @@ function viewPerfil(){
       Importar copia<input type="file" accept="application/json,.json" hidden onchange="importJSON(this)"></label></div></div>
   <div class="card"><h3>Acerca de Björn Fit</h3>
     <img class="promo" src="assets/promo_bjorn_fit.webp" alt="Foto promocional de Björn Fit" loading="lazy">
-    <p class="small-text">Imagen promocional aportada por Ivan. Fotos de comidas y ejercicios generadas con IA a partir de fotos aportadas por Ivan; la técnica mostrada es orientativa y no sustituye instrucción profesional. Björn Fit PWA v0.4.0 · funciona sin conexión tras la primera carga.</p></div>
+    <p class="small-text">Imagen promocional aportada por Ivan. Fotos de comidas y ejercicios generadas con IA a partir de fotos aportadas por Ivan; la técnica mostrada es orientativa y no sustituye instrucción profesional. Björn Fit PWA v0.5.0 · funciona sin conexión tras la primera carga.</p></div>
   <button class="danger" style="width:100%" onclick="wipeData()">Borrar todos mis datos</button>`;
 }
 function saveProfile(){
@@ -549,6 +549,65 @@ function render(){
     : `<main>${viewOnboarding()}</main>`;
   window.scrollTo(0,window.scrollY);
 }
+/* v0.5: visor de ejercicios a pantalla completa (pinza, arrastre, doble toque) */
+let viewerState=null;
+function openExerciseViewer(id){
+  const e=exerciseById(id); if(!e) return;
+  const v=$("#viewer");
+  v.innerHTML=`<img class="viewer-img" src="${exerciseImage(e)}" alt="Foto a pantalla completa del ejercicio ${esc(e.name)}" draggable="false">
+    <div class="viewer-name">${esc(e.name)}</div>
+    <button class="viewer-close" aria-label="Cerrar foto a pantalla completa" onclick="closeExerciseViewer()">✕</button>
+    <div class="viewer-hint">Pinza o doble toque para ampliar · toca para cerrar</div>`;
+  v.hidden=false;
+  viewerState={scale:1,x:0,y:0,pointers:new Map(),pinchDist:0,lastTap:0,moved:false};
+  const img=v.querySelector(".viewer-img");
+  const apply=()=>{ img.style.transform=`translate(${viewerState.x}px,${viewerState.y}px) scale(${viewerState.scale})`;
+    const hint=v.querySelector(".viewer-hint"); if(hint) hint.style.display=viewerState.scale>1.01?"none":""; };
+  const clamp=()=>{ const mx=(viewerState.scale-1)*innerWidth/2, my=(viewerState.scale-1)*innerHeight/2;
+    viewerState.x=Math.max(-mx,Math.min(mx,viewerState.x));
+    viewerState.y=Math.max(-my,Math.min(my,viewerState.y)); };
+  img.addEventListener("pointerdown",ev=>{ img.setPointerCapture(ev.pointerId);
+    viewerState.pointers.set(ev.pointerId,{x:ev.clientX,y:ev.clientY}); viewerState.moved=false;
+    if(viewerState.pointers.size===2){ const pts=[...viewerState.pointers.values()];
+      viewerState.pinchDist=Math.hypot(pts[0].x-pts[1].x,pts[0].y-pts[1].y); } });
+  img.addEventListener("pointermove",ev=>{ if(!viewerState.pointers.has(ev.pointerId)) return;
+    const prev=viewerState.pointers.get(ev.pointerId);
+    viewerState.pointers.set(ev.pointerId,{x:ev.clientX,y:ev.clientY});
+    if(viewerState.pointers.size===2){ const pts=[...viewerState.pointers.values()];
+      const d=Math.hypot(pts[0].x-pts[1].x,pts[0].y-pts[1].y);
+      if(viewerState.pinchDist>0) viewerState.scale=Math.max(1,Math.min(4,viewerState.scale*d/viewerState.pinchDist));
+      viewerState.pinchDist=d; viewerState.moved=true;
+      if(viewerState.scale<=1.01){ viewerState.x=0; viewerState.y=0; } clamp(); apply();
+    } else if(viewerState.scale>1.01){
+      viewerState.x+=ev.clientX-prev.x; viewerState.y+=ev.clientY-prev.y;
+      if(Math.abs(ev.clientX-prev.x)+Math.abs(ev.clientY-prev.y)>2) viewerState.moved=true;
+      clamp(); apply(); } });
+  const endPointer=ev=>{ const wasTap=viewerState.pointers.size===1&&!viewerState.moved;
+    viewerState.pointers.delete(ev.pointerId);
+    if(viewerState.pointers.size<2) viewerState.pinchDist=0;
+    if(wasTap&&ev.type==="pointerup"){ const now=Date.now();
+      if(now-viewerState.lastTap<320){ viewerState.lastTap=0;
+        if(viewerState.scale>1.01){ viewerState.scale=1; viewerState.x=0; viewerState.y=0; }
+        else viewerState.scale=2.5;
+        apply();
+      } else { viewerState.lastTap=now;
+        setTimeout(()=>{ if(viewerState&&viewerState.lastTap===now&&viewerState.scale<=1.01) closeExerciseViewer(); },330); } } };
+  img.addEventListener("pointerup",endPointer);
+  img.addEventListener("pointercancel",endPointer);
+}
+function closeExerciseViewer(){ const v=$("#viewer"); v.hidden=true; v.innerHTML=""; viewerState=null; }
+document.addEventListener("keydown",ev=>{ if(ev.key==="Escape"&&!$("#viewer").hidden) closeExerciseViewer(); });
+
+/* v0.5: splash promocional ~2 s al cargar, con fundido; tocar lo salta */
+(function(){
+  const splash=$("#splash"); if(!splash) return;
+  let done=false;
+  const hide=()=>{ if(done) return; done=true; splash.classList.add("hide");
+    setTimeout(()=>splash.remove(),500); };
+  splash.addEventListener("click",hide);
+  setTimeout(hide,2000);
+})();
+
 render();
 if("serviceWorker" in navigator){
   window.addEventListener("load",()=>navigator.serviceWorker.register("sw.js").catch(()=>{}));
