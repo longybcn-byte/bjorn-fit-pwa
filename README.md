@@ -1,10 +1,10 @@
-# Björn Fit PWA v0.4.0 (iPhone, coste cero)
+# Björn Fit PWA v0.5.0 (iPhone, coste cero)
 
 PWA estática sin cuentas ni servidor: HTML/CSS/JS vanilla, datos en `localStorage`
 del propio iPhone. Incluye Hoy, Nutrición (plan semanal, recetas, lista de la
 compra), Entreno (días editables, biblioteca de 26 ejercicios, sesión guiada con
 temporizador), Progreso y Perfil (foto local, modelo masculino/femenino,
-exportar/importar copia JSON).
+exportar/importar copia JSON). v0.5: splash con la imagen promocional ~2 s al cargar (tocar para saltar) y visor a pantalla completa al tocar cualquier foto de ejercicio (pinza/doble toque para ampliar, X o toque para cerrar).
 
 ## Probar en local
 
@@ -19,7 +19,7 @@ El service worker solo funciona en `localhost` o HTTPS.
 ## Desplegar gratis (elegir uno, no hecho aún)
 
 **Cloudflare Pages (recomendado):** cuenta gratuita → Workers & Pages → Create →
-Pages → Upload assets → subir el contenido de esta carpeta (o `BjornFit-PWA-v0.4.0.zip`
+Pages → Upload assets → subir el contenido de esta carpeta (o `BjornFit-PWA-v0.5.0.zip`
 descomprimido). Queda en `https://<proyecto>.pages.dev` con HTTPS, necesario para
 instalar la PWA y para el modo offline.
 
