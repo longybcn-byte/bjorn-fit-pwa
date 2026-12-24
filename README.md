@@ -1,0 +1,60 @@
+# Björn Fit PWA v0.4.0 (iPhone, coste cero)
+
+PWA estática sin cuentas ni servidor: HTML/CSS/JS vanilla, datos en `localStorage`
+del propio iPhone. Incluye Hoy, Nutrición (plan semanal, recetas, lista de la
+compra), Entreno (días editables, biblioteca de 26 ejercicios, sesión guiada con
+temporizador), Progreso y Perfil (foto local, modelo masculino/femenino,
+exportar/importar copia JSON).
+
+## Probar en local
+
+```bash
+cd ~/workspace/fitness-app/pwa
+python3 -m http.server 8080
+# Abrir http://localhost:8080
+```
+
+El service worker solo funciona en `localhost` o HTTPS.
+
+## Desplegar gratis (elegir uno, no hecho aún)
+
+**Cloudflare Pages (recomendado):** cuenta gratuita → Workers & Pages → Create →
+Pages → Upload assets → subir el contenido de esta carpeta (o `BjornFit-PWA-v0.4.0.zip`
+descomprimido). Queda en `https://<proyecto>.pages.dev` con HTTPS, necesario para
+instalar la PWA y para el modo offline.
+
+**GitHub Pages:** repositorio → Settings → Pages → Deploy from branch; subir estos
+archivos a la raíz o a `/docs`. Queda en `https://<usuario>.github.io/<repo>/`.
+Ojo: todas las rutas de la app son relativas, así que funciona en subcarpeta.
+
+Ninguna de las dos opciones requiere tarjeta para este uso estático básico
+(verificar límites vigentes al crear la cuenta).
+
+## Instalar en el iPhone (beta tester)
+
+1. Abrir la URL HTTPS en **Safari** (no Chrome: en iOS solo Safari instala PWAs).
+2. Botón **Compartir** → **Añadir a pantalla de inicio** → Añadir.
+3. Abrir Björn Fit desde el icono: se ve a pantalla completa y funciona offline
+   tras la primera carga.
+
+## Límites de una PWA en iOS (importante)
+
+- **Los datos viven en ese iPhone y ese navegador.** No hay sincronización con
+  Android ni copia en la nube. Exportar la copia JSON desde Perfil con regularidad.
+- iOS puede borrar datos de sitios web poco usados; al estar añadida a pantalla
+  de inicio el riesgo baja, pero la copia JSON sigue siendo el respaldo real.
+- Sin notificaciones push fiables como una app nativa (iOS las permite solo en
+  PWAs instaladas y con limitaciones), sin acceso a Salud/HealthKit ni al Apple Watch.
+- La cámara/galería funciona mediante el selector del sistema al subir la foto.
+- Para actualizar: publicar archivos nuevos subiendo `VERSION` en `sw.js`;
+  la tester cierra y reabre la app para recibir la versión nueva.
+
+## Imágenes de ejercicios por modelo
+
+Estructura preparada para la v0.4 fotorrealista:
+
+- `assets/exercises/common/<id>.webp` — ilustraciones actuales (todos los ejercicios).
+- `assets/exercises/male/<id>.webp` y `assets/exercises/female/<id>.webp` —
+  fotos por modelo; de momento solo `sentadilla.webp` en ambas.
+- `exerciseImage()` en `js/app.js` ya elige según el modelo del perfil para la
+  sentadilla; al completar el set, basta ampliar esa función y regenerar la caché.
