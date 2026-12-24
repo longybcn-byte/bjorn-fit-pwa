@@ -1,5 +1,5 @@
 "use strict";
-/* Björn Fit PWA v0.5.0 — datos locales en este dispositivo, sin cuentas ni servidor. */
+/* Björn Fit PWA v0.5.1 — datos locales en este dispositivo, sin cuentas ni servidor. */
 const {recipes: RECIPES, exercises: EXERCISES} = window.BF_DATA;
 const recipeById = id => RECIPES.find(r => r.id === id);
 const exerciseById = id => EXERCISES.find(e => e.id === id);
@@ -28,12 +28,13 @@ function defaultWorkoutDays(){
 function defaultState(){
   return {version:1,onboarded:false,
     profile:{name:"",sex:"female",age:35,height:165,weight:65,activity:1.55,adjust:-10,protein:2.0,fat:0.8,diet:"omnivora",avoid:"",meals:4,model:"female"},
-    photo:null,plan:null,foodLog:[],shopping:[],workoutDays:defaultWorkoutDays(),sessions:[],weights:[],activeSession:null};
+    photo:null,plan:null,foodLog:[],shopping:[],workoutDays:defaultWorkoutDays(),sessions:[],weights:[],activeSession:null,runPlans:[],runs:[]};
 }
 let S;
 try{ S = Object.assign(defaultState(), JSON.parse(localStorage.getItem(LS_KEY)||"null")||{}); }
 catch(e){ S = defaultState(); }
 S.profile = Object.assign(defaultState().profile, S.profile||{});
+normalizeRunningState();
 function save(){ try{ localStorage.setItem(LS_KEY, JSON.stringify(S)); }catch(e){ toast("No se pudo guardar: almacenamiento lleno. Exporta una copia."); } }
 
 /* Harris-Benedict revisada (Roza y Shizgal, 1984), igual que la app Android */
@@ -222,6 +223,7 @@ function viewHoy(){
   <h2>Entreno de hoy</h2>
   ${wd?`<div class="card"><h3>${esc(wd.name)}</h3><p class="sub">${wd.exercises.length} ejercicios</p>
     <button onclick="startSession('${wd.id}')">Empezar sesión</button></div>`:""}
+  ${runTodayCard()}
   <p class="small-text">Tus datos viven solo en este iPhone/navegador. Exporta una copia desde Perfil de vez en cuando.</p>`;
 }
 function addFood(){
@@ -300,8 +302,9 @@ function showExercise(id){
     <button class="secondary" onclick="closeSheet()">Cerrar</button>`);
 }
 function viewEntreno(){
+  if(runRec) return viewRunRecording();
   if(S.activeSession) return viewSession();
-  let h=`<h1>Entreno</h1><p class="sub">Plantilla editable de ${S.workoutDays.length} días y biblioteca de ejercicios.</p>
+  let h=`<h1>Entreno</h1><p class="sub">Gym y running en el mismo plan semanal, más la biblioteca de ejercicios.</p>
   <div class="seg"><button class="${trainingView==="dias"?"active":""}" onclick="trainingView='dias';render()">Mis días</button>
   <button class="${trainingView==="biblio"?"active":""}" onclick="trainingView='biblio';render()">Biblioteca</button></div><div style="height:12px"></div>`;
   if(trainingView==="biblio"){
@@ -310,6 +313,8 @@ function viewEntreno(){
       <button class="secondary small" onclick="showExercise('${e.id}')">Cómo se hace</button></div></div>`).join("");
     return h;
   }
+  h+=viewRunningSection();
+  h+="<h2>Días de gym</h2>";
   S.workoutDays.forEach(day=>{
     h+=`<div class="card"><div class="row"><input class="grow" value="${esc(day.name)}" onchange="renameDay('${day.id}',this.value)" aria-label="Nombre del día">
       <button onclick="startSession('${day.id}')">Empezar</button></div>`;
@@ -405,6 +410,7 @@ function viewProgreso(){
       <div class="bar-track"><div class="bar-fill" style="width:${wMax>wMin?20+80*(w.kg-wMin)/(wMax-wMin):60}%"></div></div>
       <b>${fmt(w.kg,1)} kg</b></div>`).join("")||'<p class="small-text">Aún sin registros.</p>'}
   </div>
+  ${viewRunProgress()}
   <h2>Mejores cargas (1RM estimado)</h2>
   ${Object.keys(best).length?Object.entries(best).map(([id,b])=>{const e=exerciseById(id);return `<div class="card" style="padding:10px 14px"><div class="row">
     <div class="grow"><h3>${esc(e?e.name:id)}</h3><div class="small-text">${fmt(b.kg,1)} kg × ${b.reps} reps</div></div>
@@ -482,13 +488,15 @@ function viewPerfil(){
     <button style="width:100%;margin-top:16px" onclick="saveProfile()">Guardar y recalcular plan</button></div>
   ${calcCard()}
   <div class="card"><h3>Copia de seguridad</h3>
-    <p class="small-text">Exporta un JSON con tu perfil, plan, registros y foto. Guárdalo fuera del iPhone: si borras la app o los datos de Safari, esta copia es tu respaldo.</p>
+    <p class="small-text">Exporta un JSON con tu perfil, plan, registros, foto, sesiones de running planificadas y carreras con sus recorridos. Guárdalo fuera del iPhone: si borras la app o los datos de Safari, esta copia es tu respaldo.</p>
     <div class="row" style="flex-wrap:wrap"><button class="secondary small" onclick="exportJSON()">Exportar copia JSON</button>
     <label style="margin:0;background:var(--card2);border:1px solid var(--border);border-radius:10px;padding:8px 12px;color:var(--text);font-weight:600;cursor:pointer">
       Importar copia<input type="file" accept="application/json,.json" hidden onchange="importJSON(this)"></label></div></div>
+  <div class="card"><h3>🏃 Privacidad del running</h3>
+    <p class="small-text">Tus recorridos GPS se guardan <b>solo en este móvil</b> (localStorage), igual que el resto de tus datos: Björn Fit no tiene servidor ni cuentas y no sube tus carreras a ningún sitio. Lo único que se descarga de internet son las teselas del mapa de OpenStreetMap para dibujar el fondo; eso muestra a OpenStreetMap la zona aproximada del mapa que estás viendo (como cualquier web con mapa), pero no tu recorrido ni tu identidad. Ojo: la copia JSON exportada sí incluye tus carreras y recorridos, así que guárdala como un archivo privado.</p></div>
   <div class="card"><h3>Acerca de Björn Fit</h3>
     <img class="promo" src="assets/promo_bjorn_fit.webp" alt="Foto promocional de Björn Fit" loading="lazy">
-    <p class="small-text">Imagen promocional aportada por Ivan. Fotos de comidas y ejercicios generadas con IA a partir de fotos aportadas por Ivan; la técnica mostrada es orientativa y no sustituye instrucción profesional. Björn Fit PWA v0.5.0 · funciona sin conexión tras la primera carga.</p></div>
+    <p class="small-text">Imagen promocional aportada por Ivan. Fotos de comidas y ejercicios generadas con IA a partir de fotos aportadas por Ivan; la técnica mostrada es orientativa y no sustituye instrucción profesional. Björn Fit PWA v0.5.1 · funciona sin conexión tras la primera carga (el mapa de running necesita conexión para descargar teselas de © OpenStreetMap contributors).</p></div>
   <button class="danger" style="width:100%" onclick="wipeData()">Borrar todos mis datos</button>`;
 }
 function saveProfile(){
@@ -517,13 +525,17 @@ function importJSON(input){
   file.text().then(t=>{
     try{ const data=JSON.parse(t), st=data.state||data;
       if(!st.profile) throw 0;
+      if(runRec){ stopRunWatch(); stopRunTimer(); releaseRunWakeLock(); runRec=null; clearRunDraft(); }
       S=Object.assign(defaultState(),st); S.profile=Object.assign(defaultState().profile,st.profile);
+      normalizeRunningState();
       S.onboarded=true; save(); render(); toast("Copia restaurada");
     }catch(e){ toast("Ese archivo no es una copia válida de Björn Fit"); }
   });
 }
 function wipeData(){
-  if(confirm("¿Borrar perfil, plan, registros, sesiones y foto de este iPhone? No se puede deshacer.")){
+  if(confirm("¿Borrar perfil, plan, registros, sesiones, carreras con sus recorridos y foto de este iPhone? No se puede deshacer.")){
+    if(runRec){ stopRunWatch(); stopRunTimer(); releaseRunWakeLock(); runRec=null; }
+    clearRunDraft();
     localStorage.removeItem(LS_KEY); S=defaultState(); tab="hoy"; render();
   }
 }
@@ -539,6 +551,597 @@ function finishOnboarding(){
   readProfileForm(); S.onboarded=true; generatePlan(); regenerateShopping(); save(); render();
   toast("Plan creado. ¡A entrenar! 💪");
 }
+/* ================= v0.5.1: running con GPS =================
+   Sesiones planificadas (S.runPlans) y carreras (S.runs) en el mismo
+   localStorage. Recorridos solo en este dispositivo; el mapa descarga
+   teselas de OpenStreetMap (atribución visible) sin librerías. */
+/* RUN-PURE-START: funciones puras (sin DOM) probadas en Node extrayendo este bloque */
+function haversineM(lat1,lon1,lat2,lon2){
+  const R=6371000, rad=d=>d*Math.PI/180;
+  const dLat=rad(lat2-lat1), dLon=rad(lon2-lon1);
+  const a=Math.sin(dLat/2)**2+Math.cos(rad(lat1))*Math.cos(rad(lat2))*Math.sin(dLon/2)**2;
+  return 2*R*Math.asin(Math.min(1,Math.sqrt(a)));
+}
+/* Filtrado GPS: precisión >30 m fuera (salvo primer punto), velocidad
+   implícita >12 m/s fuera, desplazamientos <2 m fuera. prev=[lat,lon,t]. */
+function acceptRunPoint(prev,cand,opts={}){
+  if(!cand||!isFinite(cand.lat)||!isFinite(cand.lon)||Math.abs(cand.lat)>90||Math.abs(cand.lon)>180)
+    return {accept:false,reason:"coords",distM:0};
+  if(!opts.isFirst&&isFinite(cand.accuracy)&&cand.accuracy>30)
+    return {accept:false,reason:"accuracy",distM:0};
+  if(!prev) return {accept:true,reason:"first",distM:0};
+  if(opts.needAnchor) return {accept:true,reason:"anchor",distM:0}; /* primer punto tras pausa: no suma distancia */
+  const distM=haversineM(prev[0],prev[1],cand.lat,cand.lon);
+  if(distM<2) return {accept:false,reason:"still",distM};
+  const dt=(cand.t-prev[2])/1000;
+  if(!(dt>0)) return {accept:false,reason:"time",distM};
+  if(distM/dt>12) return {accept:false,reason:"speed",distM};
+  return {accept:true,reason:"ok",distM};
+}
+function routeDistanceM(points){
+  let total=0;
+  for(let i=1;i<(points||[]).length;i++)
+    total+=haversineM(points[i-1][0],points[i-1][1],points[i][0],points[i][1]);
+  return total;
+}
+function paceSecPerKm(distanceM,durationSec){
+  return distanceM>0&&durationSec>0?durationSec/(distanceM/1000):null;
+}
+function formatDuration(sec){
+  sec=Math.max(0,Math.round(sec||0));
+  const h=Math.floor(sec/3600), m=Math.floor(sec%3600/60), s=sec%60;
+  const mm=h?String(m).padStart(2,"0"):String(m);
+  return (h?h+":":"")+mm+":"+String(s).padStart(2,"0");
+}
+function formatPace(secPerKm){
+  if(!isFinite(secPerKm)||secPerKm<=0) return "—";
+  const t=Math.round(secPerKm);
+  return Math.floor(t/60)+":"+String(t%60).padStart(2,"0")+" /km";
+}
+function formatKm(m,d=2){ return ((m||0)/1000).toFixed(d).replace(".",",")+" km"; }
+/* Ritmo actual aprox.: distancia/tiempo de los puntos de los últimos 30 s. */
+function currentPaceSecPerKm(points,nowMs,windowMs=30000){
+  if(!points||points.length<2) return null;
+  const last=points[points.length-1];
+  if(nowMs-last[2]>15000) return null; /* parado o sin señal reciente */
+  const idx=points.findIndex(p=>p[2]>=nowMs-windowMs);
+  if(idx<0||idx>=points.length-1) return null;
+  const dt=(last[2]-points[idx][2])/1000;
+  const dist=routeDistanceM(points.slice(idx));
+  if(dt<5||dist<10) return null;
+  return paceSecPerKm(dist,dt);
+}
+function runAddDaysStr(dateStr,n){
+  const [y,m,d]=dateStr.split("-").map(Number);
+  const dt=new Date(Date.UTC(y,m-1,d+n));
+  return dt.toISOString().slice(0,10);
+}
+function runWeekStartStr(dateStr){ /* lunes de la semana de dateStr (YYYY-MM-DD) */
+  const [y,m,d]=dateStr.split("-").map(Number);
+  const dt=new Date(Date.UTC(y,m-1,d));
+  const dow=(dt.getUTCDay()+6)%7; /* 0=lunes */
+  return runAddDaysStr(dateStr,-dow);
+}
+function runWeekdayMon1(dateStr){ /* 1=lunes ... 7=domingo */
+  const [y,m,d]=dateStr.split("-").map(Number);
+  return (new Date(Date.UTC(y,m-1,d)).getUTCDay()+6)%7+1;
+}
+function weeklyRunTotals(runs,refDateStr){
+  const weekStart=runWeekStartStr(refDateStr), weekEnd=runAddDaysStr(weekStart,6);
+  let count=0,distanceM=0,durationSec=0;
+  (runs||[]).forEach(r=>{
+    const date=r.date||String(r.startedAt||"").slice(0,10);
+    if(date>=weekStart&&date<=weekEnd){ count++; distanceM+=r.distanceM||0; durationSec+=r.durationSec||0; }
+  });
+  return {weekStart,weekEnd,count,distanceM,durationSec,paceSecPerKm:paceSecPerKm(distanceM,durationSec)};
+}
+/* Web Mercator: coordenadas del mundo en píxeles para un zoom dado. */
+function mercatorXY(lat,lon,zoom){
+  const size=256*Math.pow(2,zoom);
+  const clamped=Math.max(-85.05112878,Math.min(85.05112878,lat));
+  const s=Math.sin(clamped*Math.PI/180);
+  return {x:(lon+180)/360*size, y:(0.5-Math.log((1+s)/(1-s))/(4*Math.PI))*size};
+}
+/* RUN-PURE-END */
+
+const RUN_WEEKDAYS=["lunes","martes","miércoles","jueves","viernes","sábado","domingo"];
+const RUN_DRAFT_KEY="bjornfit-run-draft-v1";
+let runRec=null, runDetailId=null, runWakeLock=null;
+const tileCache=new Map();
+const todayWeekdayMon1=()=>runWeekdayMon1(todayStr());
+function normalizeRunningState(){ /* migración suave de estados/copias antiguos */
+  if(!Array.isArray(S.runPlans)) S.runPlans=[];
+  if(!Array.isArray(S.runs)) S.runs=[];
+  S.runPlans=S.runPlans.filter(p=>p&&p.weekday>=1&&p.weekday<=7);
+  S.runs=S.runs.filter(r=>r&&r.startedAt);
+}
+function planTargetLabel(p){
+  const parts=[];
+  if(p&&p.targetKm) parts.push(fmt(p.targetKm,p.targetKm%1?1:0)+" km");
+  if(p&&p.targetMin) parts.push(fmt(p.targetMin)+" min");
+  return parts.length?"Objetivo: "+parts.join(" · "):"Sin objetivo fijado";
+}
+function runPlanDoneThisWeek(plan){
+  const t=weeklyRunTotals([],todayStr());
+  return S.runs.some(r=>r.planId===plan.id&&(r.date||"")>=t.weekStart&&(r.date||"")<=t.weekEnd);
+}
+function gymNameForWeekday(weekdayMon1){
+  if(!S.workoutDays.length) return "sin día de gym";
+  return S.workoutDays[(weekdayMon1-1)%S.workoutDays.length].name;
+}
+function runPlanRow(p){
+  const done=runPlanDoneThisWeek(p);
+  return `<div class="run-plan ${done?"done":""}">
+    <div class="grow"><span class="strike">🏃 Running</span> <span class="small-text">${esc(planTargetLabel(p))}</span>
+    ${done?'<span class="chip">✓ hecha esta semana</span>':""}</div>
+    <div class="row" style="flex-wrap:wrap;gap:6px">
+      <button class="small" onclick="showRunIntro('${p.id}')">▶ Iniciar</button>
+      <button class="secondary small" onclick="showRunPlanForm('${p.id}')">Editar</button>
+      <button class="secondary small" onclick="delRunPlan('${p.id}')">Borrar</button>
+    </div></div>`;
+}
+function viewRunningSection(){
+  const ws=runWeekStartStr(todayStr()), totals=weeklyRunTotals(S.runs,todayStr());
+  let h=`<div class="card"><div class="row"><div class="grow"><h3>🏃 Running</h3>
+    <p class="sub" style="margin:0">Esta semana: <b>${formatKm(totals.distanceM)}</b> · ${totals.count} ${totals.count===1?"carrera":"carreras"}</p></div></div>
+    <div class="row" style="flex-wrap:wrap;margin-top:10px">
+      <button class="small" onclick="showRunIntro('')">▶ Salir a correr ahora</button>
+      <button class="secondary small" onclick="showRunPlanForm('')">Añadir sesión de running</button>
+      <button class="secondary small" onclick="showManualRunForm('')">Registro manual</button>
+    </div>
+    <p class="small-text">📱 En iPhone mantén Björn Fit abierta en pantalla durante la grabación: si bloqueas el móvil o cambias de app, iOS puede pausar el GPS (limitación de las PWA).</p>
+    <h3 style="margin-top:14px">Tu semana: gym + running</h3>`;
+  for(let i=0;i<7;i++){
+    const date=runAddDaysStr(ws,i), weekday=i+1, plans=S.runPlans.filter(p=>p.weekday===weekday);
+    h+=`<div class="week-day ${date===todayStr()?"today":""}">
+      <div class="row"><b style="text-transform:capitalize">${RUN_WEEKDAYS[i]}</b>
+      <span class="small-text">${date.slice(8,10)}/${date.slice(5,7)}${date===todayStr()?" · hoy":""}</span>
+      <span class="grow"></span><span class="small-text">🏋️ ${esc(gymNameForWeekday(weekday))}</span></div>
+      ${plans.map(runPlanRow).join("")}</div>`;
+  }
+  return h+"</div>";
+}
+function runTodayCard(){
+  if(runRec) return `<div class="card"><h3><span class="rec-dot"></span>${runRec.paused?"Carrera en pausa":"Grabando carrera"} 🏃</h3>
+    <p class="sub">${formatKm(runRec.distanceM)} · ${formatDuration(runElapsedSec())}</p>
+    <button onclick="tab='entreno';render()">Ver grabación</button></div>`;
+  const plans=S.runPlans.filter(p=>p.weekday===todayWeekdayMon1());
+  const runsToday=S.runs.filter(r=>r.date===todayStr());
+  let h=`<h2>Running de hoy</h2><div class="card">`;
+  if(plans.length) h+=plans.map(runPlanRow).join("");
+  else h+=`<p class="sub" style="margin:0">Sin running planificado para hoy.</p>`;
+  if(runsToday.length) h+=`<p class="small-text">✓ Hoy ya llevas ${formatKm(runsToday.reduce((a,r)=>a+(r.distanceM||0),0))} en ${runsToday.length} ${runsToday.length===1?"carrera":"carreras"}.</p>`;
+  h+=`<div class="row" style="flex-wrap:wrap;margin-top:10px">
+    <button class="small" onclick="showRunIntro('')">▶ Salir a correr</button>
+    <button class="secondary small" onclick="showRunPlanForm('')">Añadir sesión de running</button></div></div>`;
+  return h;
+}
+function showRunPlanForm(id){
+  const p=id?S.runPlans.find(x=>x.id===id):null;
+  const weekday=p?p.weekday:todayWeekdayMon1();
+  openSheet(`<h2>${p?"Editar":"Añadir"} sesión de running</h2>
+    <p class="sub">Se repite cada semana el día elegido, junto a tu entreno de gym.</p>
+    <label>Día de la semana</label>
+    <select id="rp-weekday">${RUN_WEEKDAYS.map((d,i)=>`<option value="${i+1}" ${weekday===i+1?"selected":""} style="text-transform:capitalize">${d}</option>`).join("")}</select>
+    <div class="grid2">
+      <div><label>Objetivo distancia (km, opcional)</label><input id="rp-km" type="number" inputmode="decimal" min="0" max="500" step="0.5" value="${p&&p.targetKm?p.targetKm:""}" placeholder="Ej.: 5"></div>
+      <div><label>Objetivo tiempo (min, opcional)</label><input id="rp-min" type="number" inputmode="numeric" min="0" max="1440" step="1" value="${p&&p.targetMin?p.targetMin:""}" placeholder="Ej.: 30"></div>
+    </div>
+    <button style="width:100%;margin-top:16px" onclick="saveRunPlan('${p?p.id:""}')">${p?"Guardar cambios":"Añadir al plan"}</button>
+    <button class="secondary" style="width:100%;margin-top:10px" onclick="closeSheet()">Cancelar</button>`);
+}
+function saveRunPlan(id){
+  const weekday=parseInt($("#rp-weekday").value)||todayWeekdayMon1();
+  const km=parseFloat(($("#rp-km").value||"").replace(",","."));
+  const min=parseFloat(($("#rp-min").value||"").replace(",","."));
+  const data={weekday,targetKm:isFinite(km)&&km>0?Math.min(500,km):null,
+              targetMin:isFinite(min)&&min>0?Math.min(1440,Math.round(min)):null};
+  if(id){ const p=S.runPlans.find(x=>x.id===id); if(p) Object.assign(p,data); }
+  else S.runPlans.push({id:uid(),...data});
+  save(); closeSheet(); render(); toast("Sesión de running guardada 🏃");
+}
+function delRunPlan(id){
+  if(confirm("¿Borrar esta sesión de running planificada?")){
+    S.runPlans=S.runPlans.filter(p=>p.id!==id); save(); render();
+  }
+}
+/* --- Grabación --- */
+function showRunIntro(planId){
+  const p=planId?S.runPlans.find(x=>x.id===planId):null;
+  openSheet(`<h2>🏃 Grabar carrera con GPS</h2>
+    ${p?`<p class="sub">${esc(planTargetLabel(p))} · ${RUN_WEEKDAYS[p.weekday-1]}</p>`:""}
+    <ul>
+      <li>Al empezar, el iPhone te pedirá permiso de ubicación: elige <b>Permitir</b>.</li>
+      <li>Verás el mapa con tu recorrido, distancia, tiempo y ritmo en directo.</li>
+      <li>El recorrido se guarda <b>solo en este móvil</b>; solo se descargan las teselas del mapa de OpenStreetMap.</li>
+    </ul>
+    <div class="warn">📱 <b>Importante en iPhone:</b> mantén Björn Fit <b>abierta en pantalla</b> durante toda la grabación. Si bloqueas el móvil o cambias de app, iOS puede pausar el GPS y el recorrido quedará incompleto (limitación de las PWA en iOS). La app intentará mantener la pantalla encendida mientras grabas.</div>
+    <button style="width:100%" onclick="startRunRecording('${p?p.id:""}')">▶ Empezar grabación</button>
+    <button class="secondary" style="width:100%;margin-top:10px" onclick="showManualRunForm('${p?p.id:""}')">Registrar manualmente (sin GPS)</button>
+    <button class="secondary" style="width:100%;margin-top:10px" onclick="closeSheet()">Cancelar</button>`);
+}
+function runElapsedSec(now=Date.now()){
+  if(!runRec) return 0;
+  const end=runRec.paused?runRec.pauseStartedAt:now;
+  return Math.max(0,(end-runRec.startEpoch-runRec.pausedTotalMs)/1000);
+}
+function startRunRecording(planId){
+  if(runRec){ toast("Ya hay una grabación en curso"); return; }
+  if(!navigator.geolocation){ showRunGpsUnavailable(planId,"Este navegador no ofrece geolocalización, así que no se puede grabar con GPS."); return; }
+  const p=planId?S.runPlans.find(x=>x.id===planId):null;
+  const now=Date.now();
+  runRec={id:uid(),startedAt:new Date(now).toISOString(),startEpoch:now,date:todayStr(),
+    weekday:todayWeekdayMon1(),planId:p?p.id:null,
+    targetKm:p?p.targetKm:null,targetMin:p?p.targetMin:null,
+    points:[],distanceM:0,paused:false,pauseStartedAt:null,pausedTotalMs:0,needAnchor:false,
+    watchId:null,timerId:null,accuracy:null,gpsSpeed:null,lastFixAt:null,
+    statusMsg:"Buscando señal GPS… sal al exterior y espera unos segundos.",wasHidden:false,lastDraftSave:0};
+  closeSheet(); tab="entreno"; render();
+  startRunWatch(); startRunTimer(); requestRunWakeLock(); saveRunDraft(true);
+}
+function startRunWatch(){
+  if(!runRec||runRec.watchId!==null||!navigator.geolocation) return;
+  runRec.watchId=navigator.geolocation.watchPosition(onRunPosition,onRunGpsError,
+    {enableHighAccuracy:true,maximumAge:0,timeout:20000});
+}
+function stopRunWatch(){
+  if(runRec&&runRec.watchId!==null&&navigator.geolocation) navigator.geolocation.clearWatch(runRec.watchId);
+  if(runRec) runRec.watchId=null;
+}
+function startRunTimer(){
+  if(!runRec||runRec.timerId!==null) return;
+  runRec.timerId=setInterval(()=>{ updateRunHud(); saveRunDraft(false); },500);
+}
+function stopRunTimer(){ if(runRec&&runRec.timerId!==null) clearInterval(runRec.timerId); if(runRec) runRec.timerId=null; }
+async function requestRunWakeLock(){
+  try{ if(navigator.wakeLock&&!runWakeLock) runWakeLock=await navigator.wakeLock.request("screen"); }catch(e){}
+}
+function releaseRunWakeLock(){
+  try{ if(runWakeLock) runWakeLock.release(); }catch(e){}
+  runWakeLock=null;
+}
+function onRunPosition(pos){
+  if(!runRec||runRec.paused) return;
+  const cand={lat:pos.coords.latitude,lon:pos.coords.longitude,
+    t:pos.timestamp||Date.now(),accuracy:pos.coords.accuracy};
+  runRec.accuracy=isFinite(cand.accuracy)?cand.accuracy:null;
+  runRec.gpsSpeed=isFinite(pos.coords.speed)?pos.coords.speed:null;
+  const prev=runRec.points[runRec.points.length-1]||null;
+  const verdict=acceptRunPoint(prev,cand,{isFirst:runRec.points.length===0,needAnchor:runRec.needAnchor});
+  if(verdict.accept){
+    runRec.points.push([cand.lat,cand.lon,cand.t]);
+    runRec.distanceM+=verdict.distM;
+    runRec.needAnchor=false; runRec.lastFixAt=Date.now();
+    runRec.statusMsg="GPS activo"+(runRec.accuracy!==null?" · precisión ±"+fmt(runRec.accuracy)+" m":"");
+    saveRunDraft(false); drawRunMap();
+  }else if(verdict.reason==="accuracy"){
+    runRec.statusMsg="Señal GPS débil (precisión ±"+fmt(cand.accuracy)+" m): esperando mejor señal, sal a cielo abierto…";
+  }else if(runRec.points.length){
+    runRec.statusMsg="GPS activo"+(runRec.accuracy!==null?" · precisión ±"+fmt(runRec.accuracy)+" m":"");
+  }
+  updateRunHud();
+}
+function onRunGpsError(err){
+  if(!runRec) return;
+  if(err&&err.code===1){ /* permiso denegado */
+    const planId=runRec.planId, hadPoints=runRec.points.length>0;
+    stopRunWatch();
+    if(!hadPoints){
+      stopRunTimer(); releaseRunWakeLock(); runRec=null; clearRunDraft(); render();
+      showRunGpsUnavailable(planId,"Has denegado el permiso de ubicación (o está desactivado), así que no se puede grabar el recorrido. Puedes activarlo en Ajustes → Privacidad y seguridad → Localización (y para Safari/Björn Fit, «Al usar la app»), o registrar la carrera manualmente.");
+      return;
+    }
+    runRec.statusMsg="⚠️ Permiso de ubicación denegado: ya no llegan puntos GPS. Puedes finalizar y guardar lo grabado, o descartar y registrar manualmente.";
+  }else if(err&&err.code===2){
+    runRec.statusMsg="Sin señal GPS de momento… sal al exterior, lejos de edificios altos. Sigo intentándolo.";
+  }else{
+    runRec.statusMsg="El GPS tarda en responder… sigo intentándolo. Si no llega señal, registra la carrera manualmente.";
+  }
+  updateRunHud();
+}
+function showRunGpsUnavailable(planId,msg){
+  openSheet(`<h2>📍 GPS no disponible</h2><div class="warn">${esc(msg)}</div>
+    <button style="width:100%" onclick="showManualRunForm('${planId||""}')">Registrar carrera manualmente</button>
+    <button class="secondary" style="width:100%;margin-top:10px" onclick="closeSheet()">Cerrar</button>`);
+}
+function viewRunRecording(){
+  const r=runRec;
+  return `<h1><span class="rec-dot"></span>${r.paused?"Carrera en pausa":"Grabando carrera"} 🏃</h1>
+  <p class="sub" id="run-status">${esc(r.statusMsg||"")}</p>
+  <div class="warn">📱 Mantén Björn Fit <b>abierta en pantalla</b> en el iPhone durante la grabación: si bloqueas el móvil o cambias de app, iOS puede pausar el GPS.</div>
+  <div class="map-wrap"><canvas id="run-map" class="run-map" aria-label="Mapa del recorrido en directo"></canvas>
+    <div class="map-attr">© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a></div></div>
+  <div class="run-stats">
+    <div class="run-stat"><div class="small-text">Distancia</div><div class="val" id="run-dist">${formatKm(r.distanceM)}</div></div>
+    <div class="run-stat"><div class="small-text">Tiempo</div><div class="val" id="run-time">${formatDuration(runElapsedSec())}</div></div>
+    <div class="run-stat"><div class="small-text">Ritmo medio</div><div class="val" id="run-pace-avg">${formatPace(paceSecPerKm(r.distanceM,runElapsedSec()))}</div></div>
+    <div class="run-stat"><div class="small-text">Ritmo actual aprox.</div><div class="val" id="run-pace-now">—</div></div>
+  </div>
+  ${r.targetKm?`<div class="card"><div class="row"><div class="grow"><b>Objetivo ${fmt(r.targetKm,r.targetKm%1?1:0)} km</b></div>
+    <span class="small-text" id="run-goal-text"></span></div>
+    <div class="progress"><div id="run-goal-bar" style="width:0%"></div></div></div>`:""}
+  ${r.targetMin?`<p class="small-text">Objetivo de tiempo: ${fmt(r.targetMin)} min.</p>`:""}
+  <p class="small-text" id="run-acc">${r.accuracy!==null?"Precisión GPS ±"+fmt(r.accuracy)+" m · ":""}${r.points.length} puntos registrados</p>
+  <div class="row" style="flex-wrap:wrap">
+    ${r.paused?`<button onclick="resumeRun()">▶ Reanudar</button>`:`<button class="secondary" onclick="pauseRun()">⏸ Pausar</button>`}
+    <button onclick="finishRun()">⏹ Finalizar y guardar</button>
+  </div>
+  <button class="danger" style="width:100%;margin-top:12px" onclick="discardRun()">Descartar grabación</button>
+  <button class="secondary" style="width:100%;margin-top:10px" onclick="discardRunToManual()">Sin GPS: registrar manualmente en su lugar</button>`;
+}
+function updateRunHud(){
+  if(!runRec) return;
+  const elapsed=runElapsedSec(), r=runRec;
+  const set=(id,txt)=>{ const el=document.getElementById(id); if(el) el.textContent=txt; };
+  set("run-dist",formatKm(r.distanceM));
+  set("run-time",formatDuration(elapsed));
+  set("run-pace-avg",formatPace(paceSecPerKm(r.distanceM,elapsed)));
+  let nowPace=r.paused?null:currentPaceSecPerKm(r.points,Date.now());
+  if(!nowPace&&!r.paused&&r.gpsSpeed!==null&&r.gpsSpeed>=0.5) nowPace=1000/r.gpsSpeed;
+  set("run-pace-now",formatPace(nowPace));
+  let status=r.statusMsg||"";
+  if(!r.points.length&&!r.paused&&elapsed>30&&!/denegado/.test(status))
+    status="Sin señal GPS todavía… sal al exterior y espera; si no llega, puedes registrar la carrera manualmente.";
+  if(r.wasHidden) status="⚠️ La app estuvo en segundo plano: en iPhone el GPS puede haberse pausado; revisa el recorrido al terminar. "+status;
+  set("run-status",status);
+  set("run-acc",(r.accuracy!==null?"Precisión GPS ±"+fmt(r.accuracy)+" m · ":"")+r.points.length+" puntos registrados");
+  if(r.targetKm){
+    const pct=Math.min(100,r.distanceM/(r.targetKm*1000)*100);
+    const bar=document.getElementById("run-goal-bar"); if(bar) bar.style.width=pct+"%";
+    set("run-goal-text",formatKm(r.distanceM)+" de "+fmt(r.targetKm,r.targetKm%1?1:0)+" km ("+fmt(pct)+" %)");
+  }
+}
+function pauseRun(){
+  if(!runRec||runRec.paused) return;
+  runRec.paused=true; runRec.pauseStartedAt=Date.now(); runRec.statusMsg="En pausa. El tiempo y la distancia están detenidos.";
+  stopRunWatch(); releaseRunWakeLock(); saveRunDraft(true); render();
+}
+function resumeRun(){
+  if(!runRec||!runRec.paused) return;
+  runRec.pausedTotalMs+=Date.now()-runRec.pauseStartedAt;
+  runRec.paused=false; runRec.pauseStartedAt=null; runRec.needAnchor=true;
+  runRec.statusMsg="Buscando señal GPS…";
+  render(); startRunWatch(); requestRunWakeLock(); saveRunDraft(true);
+}
+function finishRun(){
+  if(!runRec) return;
+  const durationSec=Math.round(runElapsedSec());
+  if(runRec.distanceM<10&&!confirm("El recorrido grabado es muy corto o no tiene señal GPS ("+formatKm(runRec.distanceM)+"). ¿Guardar igualmente como carrera sin recorrido útil? Pulsa Cancelar para seguir grabando."))
+    return;
+  const run={id:runRec.id,startedAt:runRec.startedAt,date:runRec.date,weekday:runRec.weekday,
+    durationSec,distanceM:Math.round(runRec.distanceM),
+    paceSecPerKm:paceSecPerKm(runRec.distanceM,durationSec),
+    points:runRec.points.slice(),manual:false,planId:runRec.planId,
+    targetKm:runRec.targetKm,targetMin:runRec.targetMin};
+  stopRunWatch(); stopRunTimer(); releaseRunWakeLock(); runRec=null; clearRunDraft();
+  S.runs.unshift(run); save(); tab="progreso"; render();
+  toast("Carrera guardada 🏃 "+formatKm(run.distanceM));
+  showRunDetail(run.id);
+}
+function discardRun(){
+  if(runRec&&confirm("¿Descartar la grabación en curso? Se perderá el recorrido.")){
+    stopRunWatch(); stopRunTimer(); releaseRunWakeLock(); runRec=null; clearRunDraft(); render();
+  }
+}
+function discardRunToManual(){
+  if(!runRec) return;
+  const planId=runRec.planId;
+  if(confirm("¿Descartar la grabación GPS y registrar la carrera manualmente?")){
+    stopRunWatch(); stopRunTimer(); releaseRunWakeLock(); runRec=null; clearRunDraft(); render();
+    showManualRunForm(planId||"");
+  }
+}
+/* Borrador local: si iOS cierra la app a mitad de carrera, se recupera en pausa. */
+function saveRunDraft(force){
+  if(!runRec) return;
+  const now=Date.now();
+  if(!force&&now-runRec.lastDraftSave<5000) return;
+  runRec.lastDraftSave=now;
+  try{ localStorage.setItem(RUN_DRAFT_KEY,JSON.stringify({
+    id:runRec.id,startedAt:runRec.startedAt,date:runRec.date,weekday:runRec.weekday,
+    planId:runRec.planId,targetKm:runRec.targetKm,targetMin:runRec.targetMin,
+    points:runRec.points,distanceM:runRec.distanceM,elapsedMs:runElapsedSec()*1000,savedAt:now}));
+  }catch(e){}
+}
+function clearRunDraft(){ try{ localStorage.removeItem(RUN_DRAFT_KEY); }catch(e){} }
+function loadRunDraft(){
+  try{
+    const d=JSON.parse(localStorage.getItem(RUN_DRAFT_KEY)||"null");
+    if(!d||!Array.isArray(d.points)||!d.startedAt) return false;
+    const now=Date.now();
+    runRec={id:d.id||uid(),startedAt:d.startedAt,startEpoch:now-(d.elapsedMs||0),
+      date:d.date||todayStr(),weekday:d.weekday||todayWeekdayMon1(),planId:d.planId||null,
+      targetKm:d.targetKm||null,targetMin:d.targetMin||null,points:d.points,
+      distanceM:d.distanceM||routeDistanceM(d.points),paused:true,pauseStartedAt:now,
+      pausedTotalMs:0,needAnchor:true,watchId:null,timerId:null,accuracy:null,gpsSpeed:null,
+      lastFixAt:null,statusMsg:"Grabación recuperada en pausa (la app se cerró durante la carrera). Reanuda o finaliza y guarda.",
+      wasHidden:false,lastDraftSave:0};
+    startRunTimer();
+    return true;
+  }catch(e){ return false; }
+}
+document.addEventListener("visibilitychange",()=>{
+  if(!runRec) return;
+  if(document.hidden){ if(!runRec.paused) runRec.wasHidden=true; saveRunDraft(true); }
+  else{ if(!runRec.paused) requestRunWakeLock(); updateRunHud(); drawRunMap(); }
+});
+/* --- Registro manual --- */
+function showManualRunForm(planId){
+  const p=planId?S.runPlans.find(x=>x.id===planId):null;
+  let date=todayStr();
+  if(p) date=runAddDaysStr(todayStr(),(p.weekday-todayWeekdayMon1()+7)%7);
+  openSheet(`<h2>✍️ Registrar carrera manualmente</h2>
+    <p class="sub">Para cuando no hubo GPS o prefieres apuntarla tú.${p?" "+esc(planTargetLabel(p))+".":""}</p>
+    <label>Fecha</label><input id="mr-date" type="date" value="${date}">
+    <label>Distancia (km)</label><input id="mr-km" type="number" inputmode="decimal" min="0" max="500" step="0.01" placeholder="Ej.: 5,2">
+    <label>Tiempo</label>
+    <div class="grid2" style="grid-template-columns:1fr 1fr 1fr">
+      <div><label style="margin-top:0">Horas</label><input id="mr-h" type="number" inputmode="numeric" min="0" max="48" value="0"></div>
+      <div><label style="margin-top:0">Minutos</label><input id="mr-m" type="number" inputmode="numeric" min="0" max="59" placeholder="30"></div>
+      <div><label style="margin-top:0">Segundos</label><input id="mr-s" type="number" inputmode="numeric" min="0" max="59" value="0"></div>
+    </div>
+    <button style="width:100%;margin-top:16px" onclick="saveManualRun('${p?p.id:""}')">Guardar carrera</button>
+    <button class="secondary" style="width:100%;margin-top:10px" onclick="closeSheet()">Cancelar</button>`);
+}
+function saveManualRun(planId){
+  const date=$("#mr-date").value||todayStr();
+  const km=parseFloat(($("#mr-km").value||"").replace(",","."));
+  const durationSec=(parseInt($("#mr-h").value)||0)*3600+(parseInt($("#mr-m").value)||0)*60+(parseInt($("#mr-s").value)||0);
+  if(!isFinite(km)||km<=0||km>500){ toast("Introduce una distancia válida en km"); return; }
+  if(durationSec<=0){ toast("Introduce el tiempo de la carrera"); return; }
+  const p=planId?S.runPlans.find(x=>x.id===planId):null;
+  const distanceM=Math.round(km*1000);
+  S.runs.unshift({id:uid(),startedAt:new Date(date+"T12:00:00").toISOString(),date,
+    weekday:runWeekdayMon1(date),durationSec,distanceM,
+    paceSecPerKm:paceSecPerKm(distanceM,durationSec),points:[],manual:true,
+    planId:p?p.id:null,targetKm:p?p.targetKm:null,targetMin:p?p.targetMin:null});
+  save(); closeSheet(); tab="progreso"; render(); toast("Carrera registrada 🏃 "+formatKm(distanceM));
+}
+/* --- Progreso: historial y detalle --- */
+function viewRunProgress(){
+  const t=weeklyRunTotals(S.runs,todayStr());
+  const runs=[...S.runs].sort((a,b)=>String(b.startedAt).localeCompare(String(a.startedAt)));
+  let h=`<h2>🏃 Running</h2>
+  <div class="card"><div class="row"><div class="grow"><div class="small-text">Km esta semana (lunes a domingo)</div>
+    <div class="big">${formatKm(t.distanceM)}</div>
+    <div class="small-text">${t.count} ${t.count===1?"carrera":"carreras"} · ${formatDuration(t.durationSec)} en total${t.paceSecPerKm?" · ritmo medio "+formatPace(t.paceSecPerKm):""}</div></div></div>
+    <div class="row" style="flex-wrap:wrap;margin-top:10px">
+      <button class="secondary small" onclick="showRunIntro('')">▶ Salir a correr</button>
+      <button class="secondary small" onclick="showManualRunForm('')">Registro manual</button></div></div>
+  <h2>Historial de carreras</h2>`;
+  if(!runs.length) return h+'<div class="card">Aún no hay carreras. Planifica una en Entreno o sal a correr ahora.</div>';
+  h+=runs.slice(0,50).map(r=>`<div class="card" style="padding:10px 14px"><div class="row">
+    <div class="grow"><h3>${formatKm(r.distanceM)} <span class="small-text">· ${formatDuration(r.durationSec)} · ${formatPace(r.paceSecPerKm)}</span></h3>
+    <div class="small-text" style="text-transform:capitalize">${dayLabel(r.date||String(r.startedAt).slice(0,10))} · ${r.manual?"✍️ manual":"📍 GPS"}${r.targetKm?" · objetivo "+fmt(r.targetKm,r.targetKm%1?1:0)+" km":""}</div></div>
+    <button class="secondary small" onclick="showRunDetail('${r.id}')">Ver</button>
+    <button class="secondary small" onclick="delRun('${r.id}')">Borrar</button></div></div>`).join("");
+  if(runs.length>50) h+=`<p class="small-text">Mostrando las 50 carreras más recientes de ${runs.length}.</p>`;
+  return h;
+}
+function showRunDetail(id){
+  const r=S.runs.find(x=>x.id===id); if(!r) return;
+  runDetailId=id;
+  const when=new Date(r.startedAt).toLocaleString("es-ES",{weekday:"long",day:"numeric",month:"numeric",hour:"2-digit",minute:"2-digit"});
+  openSheet(`<h2>🏃 Carrera de ${formatKm(r.distanceM)}</h2>
+    <p class="sub" style="text-transform:capitalize">${esc(when)} · ${r.manual?"registro manual":"grabada con GPS"}</p>
+    ${r.points&&r.points.length?`<div class="map-wrap"><canvas id="run-detail-map" class="run-map" aria-label="Mapa del recorrido de la carrera"></canvas>
+      <div class="map-attr">© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a></div></div>`
+      :'<div class="info">Sin recorrido GPS (registro manual).</div>'}
+    <div class="run-stats">
+      <div class="run-stat"><div class="small-text">Distancia</div><div class="val">${formatKm(r.distanceM)}</div></div>
+      <div class="run-stat"><div class="small-text">Tiempo</div><div class="val">${formatDuration(r.durationSec)}</div></div>
+      <div class="run-stat"><div class="small-text">Ritmo medio</div><div class="val">${formatPace(r.paceSecPerKm)}</div></div>
+      <div class="run-stat"><div class="small-text">Puntos GPS</div><div class="val">${r.points?r.points.length:0}</div></div>
+    </div>
+    ${r.targetKm||r.targetMin?`<p class="small-text">${esc(planTargetLabel(r))}.</p>`:""}
+    <button class="secondary" style="width:100%" onclick="closeSheet()">Cerrar</button>
+    <button class="danger" style="width:100%;margin-top:10px" onclick="delRun('${r.id}')">Borrar carrera</button>`);
+  requestAnimationFrame(()=>drawRunDetailMap());
+}
+function delRun(id){
+  if(confirm("¿Borrar esta carrera del historial?")){
+    S.runs=S.runs.filter(r=>r.id!==id); save(); closeSheet(); render(); toast("Carrera borrada");
+  }
+}
+/* --- Mapa propio en canvas con teselas OpenStreetMap --- */
+function drawRunMap(){
+  const canvas=document.getElementById("run-map");
+  if(canvas&&runRec) drawRouteMap(canvas,runRec.points,{fit:false,zoom:16,accuracy:runRec.accuracy,emptyText:"Esperando señal GPS…"});
+}
+function drawRunDetailMap(){
+  const canvas=document.getElementById("run-detail-map");
+  const r=S.runs.find(x=>x.id===runDetailId);
+  if(canvas&&r) drawRouteMap(canvas,r.points||[],{fit:true,emptyText:"Sin recorrido GPS"});
+}
+function drawRouteMap(canvas,points,opts={}){
+  if(!canvas) return;
+  const w=canvas.clientWidth||320, h=canvas.clientHeight||320;
+  const dpr=Math.min(2,window.devicePixelRatio||1);
+  if(canvas.width!==Math.round(w*dpr)||canvas.height!==Math.round(h*dpr)){
+    canvas.width=Math.round(w*dpr); canvas.height=Math.round(h*dpr);
+  }
+  const ctx=canvas.getContext("2d");
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  ctx.fillStyle="#e6edf2"; ctx.fillRect(0,0,w,h);
+  ctx.strokeStyle="#cfdbe4"; ctx.lineWidth=1;
+  for(let x=0;x<w;x+=64){ ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,h); ctx.stroke(); }
+  for(let y=0;y<h;y+=64){ ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(w,y); ctx.stroke(); }
+  if(!points||!points.length){
+    ctx.fillStyle="#5a6b7a"; ctx.font="15px -apple-system,sans-serif"; ctx.textAlign="center";
+    ctx.fillText(opts.emptyText||"Sin recorrido",w/2,h/2);
+    return;
+  }
+  let zoom,center;
+  if(opts.fit&&points.length>1){
+    let minX=Infinity,maxX=-Infinity,minY=Infinity,maxY=-Infinity;
+    points.forEach(p=>{ const q=mercatorXY(p[0],p[1],0);
+      minX=Math.min(minX,q.x); maxX=Math.max(maxX,q.x); minY=Math.min(minY,q.y); maxY=Math.max(maxY,q.y); });
+    const spanX=Math.max(maxX-minX,0.0001), spanY=Math.max(maxY-minY,0.0001);
+    zoom=Math.floor(Math.log2(Math.min((w-56)/spanX,(h-56)/spanY)));
+    zoom=Math.max(2,Math.min(17,zoom));
+    const scale=Math.pow(2,zoom);
+    center={x:(minX+maxX)/2*scale,y:(minY+maxY)/2*scale};
+  }else{
+    zoom=opts.zoom||16;
+    const last=points[points.length-1];
+    center=mercatorXY(last[0],last[1],zoom);
+  }
+  const project=p=>{ const q=mercatorXY(p[0],p[1],zoom);
+    return [q.x-center.x+w/2,q.y-center.y+h/2]; };
+  /* Teselas OSM: descarga moderada, caché HTTP normal del navegador
+     (el service worker no las intercepta ni precachea). */
+  const n=Math.pow(2,zoom);
+  const x0=Math.floor((center.x-w/2)/256), x1=Math.floor((center.x+w/2)/256);
+  const y0=Math.floor((center.y-h/2)/256), y1=Math.floor((center.y+h/2)/256);
+  for(let tx=x0;tx<=x1;tx++) for(let ty=y0;ty<=y1;ty++){
+    if(ty<0||ty>=n) continue;
+    const wrapped=((tx%n)+n)%n, key=zoom+"/"+wrapped+"/"+ty;
+    let entry=tileCache.get(key);
+    if(!entry){
+      if(tileCache.size>240) tileCache.delete(tileCache.keys().next().value);
+      const img=new Image();
+      entry={img,ok:false,failed:false};
+      tileCache.set(key,entry);
+      img.onload=()=>{ entry.ok=true;
+        if(canvas.isConnected){ if(canvas.id==="run-map") drawRunMap(); else drawRunDetailMap(); } };
+      img.onerror=()=>{ entry.failed=true; };
+      img.src="https://tile.openstreetmap.org/"+zoom+"/"+wrapped+"/"+ty+".png";
+    }
+    if(entry.ok) ctx.drawImage(entry.img,tx*256-(center.x-w/2),ty*256-(center.y-h/2),256.5,256.5);
+  }
+  /* Polilínea del recorrido (corte visual si hay hueco >45 s: pausa o pérdida de señal) */
+  const trace=()=>{
+    ctx.beginPath();
+    points.forEach((p,i)=>{
+      const [x,y]=project(p);
+      if(i===0||p[2]-points[i-1][2]>45000) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+    });
+  };
+  ctx.lineJoin="round"; ctx.lineCap="round";
+  trace(); ctx.strokeStyle="rgba(255,255,255,.9)"; ctx.lineWidth=8; ctx.stroke();
+  trace(); ctx.strokeStyle="#ff7a1a"; ctx.lineWidth=4.5; ctx.stroke();
+  const dot=(p,color,r)=>{
+    const [x,y]=project(p);
+    ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2);
+    ctx.fillStyle=color; ctx.fill(); ctx.lineWidth=2.5; ctx.strokeStyle="#fff"; ctx.stroke();
+  };
+  if(opts.accuracy&&points.length){
+    const last=points[points.length-1], [x,y]=project(last);
+    const mpp=156543.03392*Math.cos(last[0]*Math.PI/180)/Math.pow(2,zoom);
+    const r=Math.max(8,Math.min(120,opts.accuracy/mpp));
+    ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2);
+    ctx.fillStyle="rgba(25,184,201,.18)"; ctx.fill();
+    ctx.strokeStyle="rgba(25,184,201,.55)"; ctx.lineWidth=1.5; ctx.stroke();
+  }
+  dot(points[0],"#37c978",6);
+  dot(points[points.length-1],"#19b8c9",7);
+}
+let runResizeT=null;
+window.addEventListener("resize",()=>{
+  clearTimeout(runResizeT);
+  runResizeT=setTimeout(()=>{ drawRunMap(); drawRunDetailMap(); },200);
+});
+
 const TABS=[["hoy","🏠","Hoy"],["nutricion","🥗","Nutrición"],["entreno","🏋️","Entreno"],["progreso","📈","Progreso"],["perfil","👤","Perfil"]];
 function render(){
   ensurePlan();
@@ -548,6 +1151,7 @@ function render(){
         `<button class="${tab===id?"active":""}" onclick="tab='${id}';render();window.scrollTo(0,0)"><span class="ic">${ic}</span>${l}</button>`).join("")}</nav>`
     : `<main>${viewOnboarding()}</main>`;
   window.scrollTo(0,window.scrollY);
+  drawRunMap(); updateRunHud();
 }
 /* v0.5: visor de ejercicios a pantalla completa (pinza, arrastre, doble toque) */
 let viewerState=null;
@@ -608,7 +1212,9 @@ document.addEventListener("keydown",ev=>{ if(ev.key==="Escape"&&!$("#viewer").hi
   setTimeout(hide,2000);
 })();
 
+const runDraftRecovered=loadRunDraft();
 render();
+if(runDraftRecovered) setTimeout(()=>toast("🏃 Grabación de carrera recuperada en pausa: mírala en Entreno"),2300);
 if("serviceWorker" in navigator){
   window.addEventListener("load",()=>navigator.serviceWorker.register("sw.js").catch(()=>{}));
 }
