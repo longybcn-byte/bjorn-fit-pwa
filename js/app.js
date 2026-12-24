@@ -136,9 +136,9 @@ function qtyLabel(i){
   if(i.unit==="ml"&&i.qty>=1000) return fmt(i.qty/1000,2)+" l";
   return fmt(Math.round(i.qty))+" "+i.unit;
 }
-const PHOTO_EXERCISES=new Set(["sentadilla","press-banca","dominadas"]);
+const PHOTO_EXERCISES=new Set(["press-banca", "press-inclinado-mancuernas", "aperturas-polea", "press-militar", "elevaciones-laterales", "fondos", "extension-triceps-polea", "dominadas", "remo-barra", "remo-polea", "peso-muerto-rumano", "curl-biceps", "curl-martillo", "sentadilla", "prensa", "zancadas", "extension-cuadriceps", "curl-femoral", "hip-thrust", "gemelos", "plancha", "crunch-polea", "press-pierna-mancuerna", "remo-mancuerna", "flexiones", "puente-gluteo"]);
 function exerciseImage(e){
-  /* v0.4: se añaden aquí los ejercicios con foto masculina/femenina ya generada y revisada. */
+  /* v0.4: los 26 ejercicios tienen foto fotorrealista masculina y femenina generada con IA y revisada. */
   if(PHOTO_EXERCISES.has(e.id)) return e.images[S.profile.model]||e.images.common;
   return e.images.common;
 }
@@ -151,7 +151,7 @@ function macroChips(m){ return `<div class="macro"><span class="chip"><b>${fmt(m
 function mealCard(m,date,idx,showCheck){
   const r=recipeById(m.recipeId); if(!r) return "";
   return `<div class="card ${m.consumed?"done":""}">
-    <img class="meal-img" src="${r.image}" alt="Ilustración del plato: ${esc(r.name)}" loading="lazy">
+    <img class="meal-img" src="${r.image}" alt="Foto del plato: ${esc(r.name)}" loading="lazy">
     <div class="row" style="margin-top:10px">
       ${showCheck?`<input type="checkbox" class="check" ${m.consumed?"checked":""} onchange="toggleMeal('${date}',${idx},this.checked)" aria-label="Marcar consumida">`:""}
       <div class="grow"><h3 class="strike">${esc(m.slot)} · ${esc(r.name)}</h3>
@@ -488,7 +488,7 @@ function viewPerfil(){
       Importar copia<input type="file" accept="application/json,.json" hidden onchange="importJSON(this)"></label></div></div>
   <div class="card"><h3>Acerca de Björn Fit</h3>
     <img class="promo" src="assets/promo_bjorn_fit.webp" alt="Foto promocional de Björn Fit" loading="lazy">
-    <p class="small-text">Imagen promocional aportada por Ivan. Björn Fit PWA v0.4.0 · funciona sin conexión tras la primera carga.</p></div>
+    <p class="small-text">Imagen promocional aportada por Ivan. Fotos de comidas y ejercicios generadas con IA a partir de fotos aportadas por Ivan; la técnica mostrada es orientativa y no sustituye instrucción profesional. Björn Fit PWA v0.4.0 · funciona sin conexión tras la primera carga.</p></div>
   <button class="danger" style="width:100%" onclick="wipeData()">Borrar todos mis datos</button>`;
 }
 function saveProfile(){
