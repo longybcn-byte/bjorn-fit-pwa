@@ -1,7 +1,11 @@
 "use strict";
-/* Björn Fit PWA v0.6.0 — datos locales en este dispositivo, sin cuentas ni servidor. */
+/* Björn Fit PWA v0.6.1 — datos locales en este dispositivo, sin cuentas ni servidor.
+   v0.6.1: selector de recetas al cambiar una comida y sección «Recetas» con
+   recetas propias/adaptadas guardadas en localStorage (S.customRecipes). */
 const {recipes: RECIPES, exercises: EXERCISES} = window.BF_DATA;
-const recipeById = id => RECIPES.find(r => r.id === id);
+/* Busca también en las recetas propias/adaptadas (S se inicializa justo debajo;
+   esta función solo se llama con S ya creado). */
+const recipeById = id => RECIPES.find(r => r.id === id) || (S.customRecipes||[]).find(r => r.id === id);
 const exerciseById = id => EXERCISES.find(e => e.id === id);
 const LS_KEY = "bjornfit-pwa-v1";
 const $ = (s, el=document) => el.querySelector(s);
@@ -16,6 +20,100 @@ const dayLabel = s => { const d=new Date(s+"T12:00:00"); return DAY_NAMES[d.getD
 const ACTIVITIES=[["Sedentario",1.2],["Ligero (1-3 días/semana)",1.375],["Moderado (3-5 días/semana)",1.55],["Activo (6-7 días/semana)",1.725],["Muy activo / trabajo físico",1.9]];
 const DIETS=[["omnivora","Omnívora"],["vegetariana","Vegetariana"],["vegana","Vegana"],["pescetariana","Pescetariana"],["sin_gluten","Sin gluten"],["sin_lactosa","Sin lactosa"]];
 
+/* RECIPE-PURE-START: lógica pura de recetas (sin DOM), probada en Node extrayendo este bloque.
+   Una receta propia/adaptada tiene la misma forma que una predefinida
+   (id, name, meal, tags, minutes, kcal, protein, carbs, fat, ingredients,
+   instructions, image) más: meals[] (comidas del día a las que sirve),
+   custom:true y adaptedFrom (id de origen o null). */
+const RECIPE_MEALS=["Desayuno","Comida","Cena","Snack"];
+function recipeMealsOf(r){
+  const list=Array.isArray(r&&r.meals)?r.meals.filter(m=>RECIPE_MEALS.includes(m)):[];
+  if(list.length) return [...new Set(list)];
+  return RECIPE_MEALS.includes(r&&r.meal)?[r.meal]:["Comida"];
+}
+function recipeFitsMeal(r,meal){ return recipeMealsOf(r).includes(meal); }
+function recipeSearchText(r){
+  return ((r.name||"")+" "+(r.ingredients||[]).join(" ")+" "+recipeMealsOf(r).join(" "))
+    .toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"");
+}
+function filterRecipes(recipes,meal,query){
+  const q=String(query||"").trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"");
+  return (recipes||[]).filter(r=>(!meal||meal==="Todas"||recipeFitsMeal(r,meal))&&(!q||recipeSearchText(r).includes(q)));
+}
+function kcalFromMacros(protein,carbs,fat){
+  return Math.round((Number(protein)||0)*4+(Number(carbs)||0)*4+(Number(fat)||0)*9);
+}
+const RECIPE_IMAGE_MAX_CHARS=900000; /* ~675 KB binarios: techo prudente para localStorage */
+function normalizeCustomRecipe(raw,makeId){
+  if(!raw||typeof raw!=="object") return null;
+  const name=String(raw.name||"").trim();
+  if(!name) return null;
+  let id=String(raw.id||"");
+  if(!/^[A-Za-z0-9_-]+$/.test(id)) id="custom-"+(makeId?makeId():Math.random().toString(36).slice(2,10));
+  const meals=recipeMealsOf(raw);
+  const num=v=>{ const n=parseFloat(String(v??"").replace(",",".")); return isNaN(n)||n<0?0:n; };
+  let ingredients=[];
+  if(Array.isArray(raw.ingredients)) ingredients=raw.ingredients.map(x=>String(x).trim()).filter(Boolean);
+  else if(typeof raw.ingredients==="string") ingredients=raw.ingredients.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+  let image=typeof raw.image==="string"?raw.image:"";
+  const imageOk=/^data:image\/(jpeg|png|webp);base64,/.test(image)||/^assets\/[A-Za-z0-9_\/.-]+$/.test(image);
+  if(!imageOk||image.length>RECIPE_IMAGE_MAX_CHARS) image="";
+  return {id,name,meal:meals[0],meals,
+    tags:Array.isArray(raw.tags)?raw.tags.filter(t=>typeof t==="string") : [],
+    minutes:Math.round(num(raw.minutes)),kcal:num(raw.kcal),protein:num(raw.protein),
+    carbs:num(raw.carbs),fat:num(raw.fat),ingredients,
+    instructions:String(raw.instructions||"").trim(),image,
+    custom:true,adaptedFrom:typeof raw.adaptedFrom==="string"&&raw.adaptedFrom?raw.adaptedFrom:null,
+    createdAt:typeof raw.createdAt==="string"?raw.createdAt:null,
+    updatedAt:typeof raw.updatedAt==="string"?raw.updatedAt:null};
+}
+function normalizeCustomRecipes(list,predefinedIds,makeId){
+  const seen=new Set(predefinedIds||[]), out=[];
+  (Array.isArray(list)?list:[]).forEach(raw=>{
+    const r=normalizeCustomRecipe(raw,makeId);
+    if(!r) return;
+    if(seen.has(r.id)) r.id="custom-"+(makeId?makeId():Math.random().toString(36).slice(2,10));
+    seen.add(r.id); out.push(r);
+  });
+  return out;
+}
+function cloneRecipeForAdapt(source,newId,nowIso){
+  const meals=recipeMealsOf(source);
+  return {id:newId,name:String(source.name||"Receta")+" (adaptada)",meal:meals[0],meals:[...meals],
+    tags:[...(source.tags||[])],minutes:source.minutes||0,kcal:source.kcal||0,
+    protein:source.protein||0,carbs:source.carbs||0,fat:source.fat||0,
+    ingredients:[...(source.ingredients||[])],instructions:source.instructions||"",
+    image:source.image||"",custom:true,adaptedFrom:source.id,
+    createdAt:nowIso||null,updatedAt:nowIso||null};
+}
+function validateRecipeDraft(d){
+  const errors=[];
+  if(!String(d.name||"").trim()) errors.push("Ponle un nombre a la receta.");
+  if(!recipeMealsOf(d).length||!(d.meals||[]).filter(m=>RECIPE_MEALS.includes(m)).length)
+    errors.push("Elige al menos una comida del día (desayuno, comida, cena o snack).");
+  if(!(d.ingredients||[]).filter(x=>String(x).trim()).length)
+    errors.push("Añade al menos un ingrediente, uno por línea.");
+  if(!(Number(d.kcal)>0)&&!(Number(d.protein)>0)&&!(Number(d.carbs)>0)&&!(Number(d.fat)>0))
+    errors.push("Indica las kcal o los macros por ración.");
+  return errors;
+}
+/* Sustituye en el plan las comidas que usaban una receta borrada.
+   replacementFor(slot) devuelve la receta sustituta (o null). Devuelve nº de cambios. */
+function replaceRecipeInPlan(days,deletedId,replacementFor,onReplace){
+  let changed=0;
+  (days||[]).forEach(day=>(day.meals||[]).forEach(m=>{
+    if(m.recipeId!==deletedId) return;
+    const rep=replacementFor(m.slot);
+    if(rep){ m.recipeId=rep.id; m.consumed=false; if(onReplace) onReplace(m,rep); changed++; }
+  }));
+  return changed;
+}
+/* RECIPE-PURE-END */
+function allRecipes(){ return RECIPES.concat(S.customRecipes||[]); }
+function normalizeRecipesState(){
+  S.customRecipes=normalizeCustomRecipes(S.customRecipes,RECIPES.map(r=>r.id),uid);
+}
+
 function defaultWorkoutDays(){
   const ex=(id,sets,reps,rest)=>({exerciseId:id,sets,reps,rest});
   return [
@@ -28,15 +126,17 @@ function defaultWorkoutDays(){
 function defaultState(){
   return {version:1,onboarded:false,
     profile:{name:"",sex:"female",age:35,height:165,weight:65,activity:1.55,adjust:-10,protein:2.0,fat:0.8,diet:"omnivora",avoid:"",meals:4,model:"female"},
-    photo:null,plan:null,foodLog:[],shopping:[],workoutDays:defaultWorkoutDays(),sessions:[],weights:[],activeSession:null,runPlans:[],runs:[],health:{days:{},workouts:[],lastSync:null,source:""}};
+    photo:null,plan:null,foodLog:[],shopping:[],customRecipes:[],workoutDays:defaultWorkoutDays(),sessions:[],weights:[],activeSession:null,runPlans:[],runs:[],health:{days:{},workouts:[],lastSync:null,source:""}};
 }
 let S;
 try{ S = Object.assign(defaultState(), JSON.parse(localStorage.getItem(LS_KEY)||"null")||{}); }
 catch(e){ S = defaultState(); }
 S.profile = Object.assign(defaultState().profile, S.profile||{});
+normalizeRecipesState();
 normalizeRunningState();
 normalizeHealthState();
-function save(){ try{ localStorage.setItem(LS_KEY, JSON.stringify(S)); }catch(e){ toast("No se pudo guardar: almacenamiento lleno. Exporta una copia."); } }
+function save(){ try{ localStorage.setItem(LS_KEY, JSON.stringify(S)); return true; }
+  catch(e){ toast("No se pudo guardar: almacenamiento lleno. Exporta una copia."); return false; } }
 
 /* Harris-Benedict revisada (Roza y Shizgal, 1984), igual que la app Android */
 function nutrition(p=S.profile){
@@ -54,10 +154,13 @@ function nutrition(p=S.profile){
   return {bmr,tdee,target,protein,fat,carbs,warnings};
 }
 function eligibleRecipes(meal){
+  /* Para generar el plan automáticamente: predefinidas + propias/adaptadas que
+     sirven para esa comida. Las propias no se filtran por dieta (las creó la
+     propia persona para sí misma), pero sí por ingredientes a evitar. */
   const avoid=S.profile.avoid.toLowerCase().split(",").map(x=>x.trim()).filter(Boolean);
-  let list=RECIPES.filter(r=>r.meal===meal);
+  let list=allRecipes().filter(r=>recipeFitsMeal(r,meal));
   const diet=S.profile.diet;
-  if(diet!=="omnivora"){ const f=list.filter(r=>r.tags.includes(diet)); if(f.length) list=f; }
+  if(diet!=="omnivora"){ const f=list.filter(r=>r.custom||r.tags.includes(diet)); if(f.length) list=f; }
   const f2=list.filter(r=>!avoid.some(a=>(r.name+" "+r.ingredients.join(" ")).toLowerCase().includes(a)));
   return f2.length?f2:list;
 }
@@ -68,6 +171,7 @@ function slotsFor(meals){
 }
 const SLOT_W={Desayuno:.25,Comida:.35,Cena:.30,Snack:.10};
 function servingFor(recipe,slot){
+  if(!recipe||!(recipe.kcal>0)) return 1;
   const slots=slotsFor(S.profile.meals), total=slots.reduce((a,s)=>a+SLOT_W[s],0);
   const slotKcal=nutrition().target*SLOT_W[slot]/total;
   return Math.round(Math.min(1.8,Math.max(.5,slotKcal/recipe.kcal))*20)/20;
@@ -146,32 +250,51 @@ function exerciseImage(e){
 }
 
 let tab="hoy", nutritionView="plan", trainingView="dias";
+let recipeFilterMeal="Todas", recipeSearchQuery="";
 function toast(msg){ const t=$("#toast"); t.textContent=msg; t.hidden=false; clearTimeout(t._h); t._h=setTimeout(()=>t.hidden=true,2600); }
 function avatarHtml(size){ return S.photo?`<img class="avatar" style="width:${size}px;height:${size}px" src="${S.photo}" alt="Foto de perfil">`
   :`<div class="avatar avatar-ph" style="width:${size}px;height:${size}px" aria-hidden="true">👤</div>`; }
 function macroChips(m){ return `<div class="macro"><span class="chip"><b>${fmt(m.kcal)}</b> kcal</span><span class="chip">Proteína <b>${fmt(m.protein)} g</b></span><span class="chip">Hidratos <b>${fmt(m.carbs)} g</b></span><span class="chip">Grasa <b>${fmt(m.fat)} g</b></span></div>`; }
+function recipeImgHtml(r,cls){
+  return r.image?`<img class="${cls}" src="${esc(r.image)}" alt="Foto del plato: ${esc(r.name)}" loading="lazy">`
+    :`<div class="${cls} recipe-ph" aria-hidden="true">🍽️</div>`;
+}
+function recipeBadge(r){
+  return r.custom?`<span class="badge">${r.adaptedFrom?"Adaptada":"Propia"}</span>`:`<span class="badge badge-soft">Predefinida</span>`;
+}
 function mealCard(m,date,idx,showCheck){
   const r=recipeById(m.recipeId); if(!r) return "";
   return `<div class="card ${m.consumed?"done":""}">
-    <img class="meal-img" src="${r.image}" alt="Foto del plato: ${esc(r.name)}" loading="lazy">
+    ${recipeImgHtml(r,"meal-img")}
     <div class="row" style="margin-top:10px">
       ${showCheck?`<input type="checkbox" class="check" ${m.consumed?"checked":""} onchange="toggleMeal('${date}',${idx},this.checked)" aria-label="Marcar consumida">`:""}
-      <div class="grow"><h3 class="strike">${esc(m.slot)} · ${esc(r.name)}</h3>
-      <div class="small-text">${r.minutes} min · ración ×${fmt(m.serving,2)}</div>${macroChips(mealMacros(m))}</div>
+      <div class="grow"><h3 class="strike">${esc(m.slot)} · ${esc(r.name)} ${r.custom?recipeBadge(r):""}</h3>
+      <div class="small-text">${r.minutes?r.minutes+" min · ":""}ración ×${fmt(m.serving,2)}</div>${macroChips(mealMacros(m))}</div>
     </div>
     <div class="row" style="margin-top:10px">
       <button class="secondary small" onclick="showRecipe('${r.id}',${m.serving})">Ver receta</button>
       <button class="secondary small" onclick="swapMeal('${date}',${idx})">Cambiar</button>
     </div></div>`;
 }
-function showRecipe(id,serving=1){
+function showRecipe(id,serving=1,backDate=null,backIdx=null){
   const r=recipeById(id); if(!r) return;
-  openSheet(`<img class="hero" src="${r.image}" alt="">
-    <h2>${esc(r.name)}</h2><p class="sub">${esc(r.meal)} · ${r.minutes} min · ración ×${fmt(serving,2)}</p>
-    ${macroChips({kcal:r.kcal*serving,protein:r.protein*serving,carbs:r.carbs*serving,fat:r.fat*serving})}
-    <h3 style="margin-top:16px">Ingredientes</h3><ul>${r.ingredients.map(i=>`<li>${esc(scaleIngredient(i,serving))}</li>`).join("")}</ul>
-    <h3>Preparación</h3><p>${esc(r.instructions)}</p>
-    <button class="secondary" onclick="closeSheet()">Cerrar</button>`);
+  const origin=r.custom?(r.adaptedFrom?"Receta adaptada por ti":"Receta propia"):"Receta predefinida";
+  openSheet(`${recipeImgHtml(r,"hero")}
+    <h2>${esc(r.name)} ${recipeBadge(r)}</h2>
+    <p class="sub">${esc(recipeMealsOf(r).join(" · "))}${r.minutes?" · "+r.minutes+" min":""} · ${origin}</p>
+    <p class="small-text" style="margin:0">Por ración${serving!==1?` (en tu plan: ración ×${fmt(serving,2)})`:""}:</p>
+    ${macroChips({kcal:r.kcal,protein:r.protein,carbs:r.carbs,fat:r.fat})}
+    ${serving!==1?`<p class="small-text">Con tu ración del plan: ${fmt(r.kcal*serving)} kcal · P ${fmt(r.protein*serving)} g · H ${fmt(r.carbs*serving)} g · G ${fmt(r.fat*serving)} g</p>`:""}
+    <h3 style="margin-top:16px">Ingredientes${serving!==1?" (cantidad para tu ración)":""}</h3>
+    ${r.ingredients.length?`<ul>${r.ingredients.map(i=>`<li>${esc(scaleIngredient(i,serving))}</li>`).join("")}</ul>`:`<p class="small-text">Sin ingredientes indicados.</p>`}
+    <h3>Preparación</h3><p>${r.instructions?esc(r.instructions):'<span class="small-text">Sin preparación indicada.</span>'}</p>
+    <div class="row" style="flex-wrap:wrap;margin-top:14px">
+      ${r.custom?`<button class="small" onclick="openRecipeEditor('${r.id}')">Editar</button>
+      <button class="danger small" onclick="deleteCustomRecipe('${r.id}')">Borrar</button>`
+      :`<button class="small" onclick="adaptRecipe('${r.id}')">Adaptar a mi manera</button>`}
+      <button class="secondary small" onclick="${backDate?`openRecipePicker('${backDate}',${backIdx})`:"closeSheet()"}">${backDate?"← Volver al selector":"Cerrar"}</button>
+    </div>
+    ${r.custom?"":'<p class="small-text">«Adaptar» crea una copia tuya editable; la predefinida queda intacta y no se puede borrar.</p>'}`);
 }
 function scaleIngredient(line,serving){
   if(serving===1) return line;
@@ -182,11 +305,74 @@ function openSheet(html){ const o=$("#overlay"); o.innerHTML=`<div class="sheet"
 function closeSheet(){ $("#overlay").hidden=true; $("#overlay").innerHTML=""; }
 $("#overlay").addEventListener("click",e=>{ if(e.target.id==="overlay") closeSheet(); });
 function toggleMeal(date,idx,val){ const d=planDay(date); if(d){d.meals[idx].consumed=val;save();render();} }
-function swapMeal(date,idx){
+/* Si ya había lista de la compra generada, se regenera para que refleje el
+   plan actual (conserva lo marcado como comprado y los artículos manuales). */
+function refreshShoppingIfExists(){
+  if(S.shopping.some(i=>!i.manual)) regenerateShopping();
+}
+function applyRecipeToMeal(date,idx,recipe){
+  const d=planDay(date); if(!d||!recipe) return false;
+  const m=d.meals[idx];
+  m.recipeId=recipe.id; m.serving=servingFor(recipe,m.slot); m.consumed=false;
+  save(); refreshShoppingIfExists();
+  return true;
+}
+function dayKcalTotal(date){
+  const d=planDay(date); return d?d.meals.reduce((a,m)=>a+mealMacros(m).kcal,0):0;
+}
+/* v0.6.1: «Cambiar» abre un selector con TODAS las recetas adecuadas para esa
+   comida (predefinidas y propias/adaptadas), con buscador y opción aleatoria. */
+function swapMeal(date,idx){ openRecipePicker(date,idx); }
+function openRecipePicker(date,idx){
   const d=planDay(date); if(!d) return; const m=d.meals[idx];
-  const list=eligibleRecipes(m.slot); let i=list.findIndex(r=>r.id===m.recipeId);
-  const next=list[(i+1)%list.length]; m.recipeId=next.id; m.serving=servingFor(next,m.slot); m.consumed=false;
-  save(); render(); toast("Receta cambiada");
+  const current=recipeById(m.recipeId);
+  openSheet(`<h2>Cambiar ${esc(m.slot.toLowerCase())}</h2>
+    <p class="sub">${esc(dayLabel(date))} · ahora: <b>${esc(current?current.name:"—")}</b>. Elige una receta para esta comida; la ración y las kcal/macros del día se recalculan solos.</p>
+    <input id="picker-search" type="search" placeholder="Buscar por nombre o ingrediente…" autocomplete="off"
+      oninput="renderRecipePickerList('${date}',${idx},this.value)">
+    <div class="row" style="margin:12px 0;flex-wrap:wrap">
+      <button class="secondary small" onclick="randomRecipeForMeal('${date}',${idx})">🎲 Aleatoria</button>
+      <button class="secondary small" onclick="closeSheet()">Cancelar</button>
+    </div>
+    <div id="picker-list">${recipePickerListHtml(date,idx,"")}</div>`);
+}
+function recipePickerListHtml(date,idx,query){
+  const d=planDay(date); if(!d) return ""; const m=d.meals[idx];
+  const avoid=S.profile.avoid.toLowerCase().split(",").map(x=>x.trim()).filter(Boolean);
+  const list=filterRecipes(allRecipes(),m.slot,query)
+    .sort((a,b)=>(b.custom?1:0)-(a.custom?1:0)||a.name.localeCompare(b.name,"es"));
+  if(!list.length) return `<div class="card">Ninguna receta de ${esc(m.slot.toLowerCase())} coincide con «${esc(query)}». Crea una en la pestaña Recetas.</div>`;
+  return list.map(r=>{
+    const serving=servingFor(r,m.slot), isCurrent=r.id===m.recipeId;
+    const dietOk=S.profile.diet==="omnivora"||r.custom||r.tags.includes(S.profile.diet);
+    const hasAvoid=avoid.some(a=>(r.name+" "+r.ingredients.join(" ")).toLowerCase().includes(a));
+    return `<div class="card picker-item ${isCurrent?"picker-current":""}">
+      <div class="row">${recipeImgHtml(r,"thumb")}
+        <div class="grow"><h3>${esc(r.name)} ${recipeBadge(r)}${isCurrent?' <span class="badge badge-ok">Actual</span>':""}</h3>
+        <div class="small-text">${r.minutes?r.minutes+" min · ":""}por ración: ${fmt(r.kcal)} kcal · P ${fmt(r.protein)} g · H ${fmt(r.carbs)} g · G ${fmt(r.fat)} g</div>
+        <div class="small-text">En tu plan: ración ×${fmt(serving,2)} ≈ <b>${fmt(r.kcal*serving)} kcal</b>${!dietOk?" · ⚠️ fuera de tu dieta":""}${hasAvoid?" · ⚠️ lleva un ingrediente a evitar":""}</div></div>
+      </div>
+      <div class="row" style="margin-top:10px;flex-wrap:wrap">
+        <button class="small" ${isCurrent?"disabled style=\"opacity:.5\"":""} onclick="chooseRecipeForMeal('${date}',${idx},'${r.id}')">${isCurrent?"Ya está en el plan":"Elegir esta"}</button>
+        <button class="secondary small" onclick="showRecipe('${r.id}',${serving},'${date}',${idx})">Ver ficha</button>
+      </div></div>`;
+  }).join("");
+}
+function renderRecipePickerList(date,idx,query){
+  const el=$("#picker-list"); if(el) el.innerHTML=recipePickerListHtml(date,idx,query);
+}
+function chooseRecipeForMeal(date,idx,recipeId){
+  const r=recipeById(recipeId); if(!r) return;
+  if(applyRecipeToMeal(date,idx,r)){
+    closeSheet(); render();
+    toast(`«${r.name}» en el plan · día: ${fmt(dayKcalTotal(date))} kcal`);
+  }
+}
+function randomRecipeForMeal(date,idx){
+  const d=planDay(date); if(!d) return; const m=d.meals[idx];
+  const list=eligibleRecipes(m.slot).filter(r=>r.id!==m.recipeId);
+  if(!list.length){ toast("No hay otra receta elegible para esta comida"); return; }
+  chooseRecipeForMeal(date,idx,list[Math.floor(Math.random()*list.length)].id);
 }
 function coachTip(){
   const n=nutrition(), c=consumedToday(), left=n.target-c.kcal, t=todayStr();
@@ -237,9 +423,8 @@ function addFood(){
 function delFood(id){ S.foodLog=S.foodLog.filter(f=>f.id!==id); save(); render(); }
 function viewNutricion(){
   ensurePlan();
-  let h=`<h1>Nutrición</h1><p class="sub">Plan semanal según tu objetivo y preferencias.</p>
+  let h=`<h1>Nutrición</h1><p class="sub">Plan semanal según tu objetivo y preferencias. Las recetas están en su propia pestaña.</p>
   <div class="seg"><button class="${nutritionView==="plan"?"active":""}" onclick="nutritionView='plan';render()">Plan semanal</button>
-  <button class="${nutritionView==="recetas"?"active":""}" onclick="nutritionView='recetas';render()">Recetas</button>
   <button class="${nutritionView==="compra"?"active":""}" onclick="nutritionView='compra';render()">Compra</button></div>`;
   if(nutritionView==="plan"){
     h+=`<div class="row" style="margin:14px 0"><button class="secondary small" onclick="generatePlan();save();render();toast('Plan regenerado')">Regenerar plan</button></div>`;
@@ -248,13 +433,213 @@ function viewNutricion(){
       h+=`<div class="day-head"><h2 style="margin:0;text-transform:capitalize">${dayLabel(day.date)}${day.date===todayStr()?" · hoy":""}</h2><span class="chip"><b>${fmt(tot)}</b> kcal</span></div>`;
       h+=day.meals.map((m,i)=>mealCard(m,day.date,i,day.date===todayStr())).join("");
     });
-  } else if(nutritionView==="recetas"){
-    h+=`<div style="height:12px"></div>`+RECIPES.map(r=>`<div class="card"><div class="row">
-      <img class="thumb" src="${r.image}" alt="" loading="lazy"><div class="grow"><h3>${esc(r.name)}</h3>
-      <div class="small-text">${esc(r.meal)} · ${r.minutes} min · ${fmt(r.kcal)} kcal · P ${fmt(r.protein)} g</div></div>
-      <button class="secondary small" onclick="showRecipe('${r.id}',1)">Ver</button></div></div>`).join("");
   } else h+=viewCompra();
   return h;
+}
+
+/* ================= v0.6.1: sección Recetas ================= */
+function recipeCardHtml(r){
+  return `<div class="card"><div class="row">
+    ${recipeImgHtml(r,"thumb")}
+    <div class="grow"><h3>${esc(r.name)} ${recipeBadge(r)}</h3>
+    <div class="small-text">${esc(recipeMealsOf(r).join(" · "))}${r.minutes?" · "+r.minutes+" min":""} · por ración ${fmt(r.kcal)} kcal · P ${fmt(r.protein)} g · H ${fmt(r.carbs)} g · G ${fmt(r.fat)} g</div></div>
+    </div>
+    <div class="row" style="margin-top:10px;flex-wrap:wrap">
+      <button class="secondary small" onclick="showRecipe('${r.id}',1)">Ver ficha</button>
+      ${r.custom?`<button class="secondary small" onclick="openRecipeEditor('${r.id}')">Editar</button>`
+                :`<button class="secondary small" onclick="adaptRecipe('${r.id}')">Adaptar</button>`}
+    </div></div>`;
+}
+function viewRecetas(){
+  const mine=(S.customRecipes||[]).length;
+  const filters=["Todas",...RECIPE_MEALS,"Mías"];
+  let h=`<h1>Recetas</h1><p class="sub">${RECIPES.length} predefinidas y ${mine} tuya${mine===1?"":"s"} (propias o adaptadas). Las tuyas salen en el selector al cambiar una comida del plan y en la lista de la compra cuando están en el plan. Todo se guarda solo en este móvil.</p>
+  <button style="width:100%" onclick="openRecipeEditor(null)">➕ Crear receta nueva</button>
+  <label>Buscar</label>
+  <input type="search" placeholder="Nombre o ingrediente…" autocomplete="off" value="${esc(recipeSearchQuery)}"
+    oninput="recipeSearchQuery=this.value;renderRecipeList()">
+  <div class="filter-row">${filters.map(f=>
+    `<button class="chip-btn ${recipeFilterMeal===f?"active":""}" onclick="recipeFilterMeal='${f}';render()">${f}${f==="Mías"&&mine?" ("+mine+")":""}</button>`).join("")}</div>
+  <div id="recipe-list">${recipeListHtml()}</div>`;
+  return h;
+}
+function recipeListHtml(){
+  const all=allRecipes();
+  if(recipeFilterMeal==="Mías"){
+    const list=filterRecipes(S.customRecipes||[],"Todas",recipeSearchQuery)
+      .sort((a,b)=>a.name.localeCompare(b.name,"es"));
+    return list.length?list.map(recipeCardHtml).join("")
+      :`<div class="card">Todavía no tienes recetas propias${recipeSearchQuery?" que coincidan con la búsqueda":""}. Crea una nueva o adapta una predefinida con el botón «Adaptar».</div>`;
+  }
+  if(recipeFilterMeal!=="Todas"){
+    const list=filterRecipes(all,recipeFilterMeal,recipeSearchQuery)
+      .sort((a,b)=>(b.custom?1:0)-(a.custom?1:0)||a.name.localeCompare(b.name,"es"));
+    return `<h2>${esc(recipeFilterMeal)} <span class="small-text">(${list.length})</span></h2>`+
+      (list.length?list.map(recipeCardHtml).join(""):`<div class="card">Ninguna receta coincide con la búsqueda.</div>`);
+  }
+  /* Todas: agrupadas por comida del día (una receta que sirve para varias
+     comidas aparece en cada grupo). */
+  let h="", any=false;
+  RECIPE_MEALS.forEach(meal=>{
+    const list=filterRecipes(all,meal,recipeSearchQuery)
+      .sort((a,b)=>(b.custom?1:0)-(a.custom?1:0)||a.name.localeCompare(b.name,"es"));
+    if(!list.length) return;
+    any=true;
+    h+=`<h2>${esc(meal)} <span class="small-text">(${list.length})</span></h2>`+list.map(recipeCardHtml).join("");
+  });
+  return any?h:`<div class="card">Ninguna receta coincide con «${esc(recipeSearchQuery)}».</div>`;
+}
+function renderRecipeList(){
+  const el=$("#recipe-list"); if(el) el.innerHTML=recipeListHtml();
+}
+
+/* Editor de recetas propias/adaptadas. recipeEditor guarda el borrador:
+   {mode:"new"|"edit"|"adapt", id (si edita), adaptedFrom, photo} */
+let recipeEditor=null;
+function openRecipeEditor(id){
+  const existing=id?recipeById(id):null;
+  if(existing&&!existing.custom){ adaptRecipe(id); return; }
+  recipeEditor={mode:existing?"edit":"new",id:existing?existing.id:null,
+    adaptedFrom:existing?existing.adaptedFrom:null,photo:existing?existing.image:""};
+  showRecipeForm(existing||{name:"",meals:["Comida"],minutes:"",ingredients:[],instructions:"",
+    kcal:"",protein:"",carbs:"",fat:"",image:""});
+}
+function adaptRecipe(id){
+  const source=recipeById(id); if(!source) return;
+  const draft=cloneRecipeForAdapt(source,"custom-"+uid(),new Date().toISOString());
+  recipeEditor={mode:"adapt",id:null,adaptedFrom:source.id,photo:draft.image,draftId:draft.id};
+  showRecipeForm(draft);
+  toast("Copia editable creada como borrador: ajusta y guarda");
+}
+function showRecipeForm(r){
+  const meals=recipeMealsOf(r);
+  const title=recipeEditor.mode==="edit"?"Editar receta":recipeEditor.mode==="adapt"?"Adaptar receta":"Nueva receta";
+  openSheet(`<h2>${title}</h2>
+    <p class="sub">${recipeEditor.mode==="adapt"?"Es una copia tuya: la receta original no se toca.":"Se guarda solo en este móvil y entra en la copia JSON."}</p>
+    <label>Nombre</label><input id="rf-name" value="${esc(r.name)}" placeholder="Ej.: Pollo con verduras de la abuela">
+    <label>¿Para qué comida(s) del día sirve?</label>
+    <div class="check-grid">${RECIPE_MEALS.map(m=>
+      `<label class="check-item"><input type="checkbox" class="check" id="rf-meal-${m}" ${meals.includes(m)?"checked":""}> ${m}</label>`).join("")}</div>
+    <div class="grid2">
+      <div><label>Tiempo (min, opcional)</label><input id="rf-minutes" type="number" inputmode="numeric" min="0" value="${r.minutes||""}"></div>
+      <div><label>Foto (opcional)</label>
+        <label style="margin:0;background:var(--card2);border:1px solid var(--border);border-radius:10px;padding:10px 12px;color:var(--text);font-weight:600;cursor:pointer;display:block;text-align:center">
+          Elegir foto<input type="file" accept="image/*" hidden onchange="onRecipePhoto(this)"></label></div>
+    </div>
+    <div id="rf-photo-preview" style="margin-top:10px">${recipePhotoPreviewHtml()}</div>
+    <label>Ingredientes (uno por línea, con cantidad si puedes: «200 g pollo»)</label>
+    <textarea id="rf-ingredients" rows="6" placeholder="200 g pechuga de pollo&#10;90 g arroz en seco&#10;10 g aceite de oliva">${esc((r.ingredients||[]).join("\n"))}</textarea>
+    <p class="small-text">Con el formato «cantidad unidad ingrediente» la lista de la compra suma cantidades; sin cantidad saldrá «al gusto».</p>
+    <label>Preparación (opcional)</label>
+    <textarea id="rf-instructions" rows="4" placeholder="Cómo se prepara…">${esc(r.instructions||"")}</textarea>
+    <h3 style="margin-top:16px">Kcal y macros por ración</h3>
+    <div class="grid2">
+      <div><label>kcal</label><input id="rf-kcal" type="number" inputmode="decimal" min="0" value="${r.kcal||""}"></div>
+      <div><label>Proteína (g)</label><input id="rf-protein" type="number" inputmode="decimal" min="0" value="${r.protein||""}"></div>
+      <div><label>Hidratos (g)</label><input id="rf-carbs" type="number" inputmode="decimal" min="0" value="${r.carbs||""}"></div>
+      <div><label>Grasa (g)</label><input id="rf-fat" type="number" inputmode="decimal" min="0" value="${r.fat||""}"></div>
+    </div>
+    <div class="row" style="margin-top:10px;flex-wrap:wrap">
+      <button class="secondary small" onclick="calcRecipeKcal()">Calcular kcal desde macros (4·P + 4·H + 9·G)</button>
+    </div>
+    <p class="small-text">Si dejas las kcal a 0 y pones macros, se calculan solas al guardar.</p>
+    <div class="row" style="margin-top:14px;flex-wrap:wrap">
+      <button onclick="saveRecipeForm()">${recipeEditor.mode==="edit"?"Guardar cambios":"Guardar receta"}</button>
+      <button class="secondary" onclick="recipeEditor=null;closeSheet()">Cancelar</button>
+    </div>`);
+}
+function recipePhotoPreviewHtml(){
+  if(!recipeEditor||!recipeEditor.photo) return `<p class="small-text">Sin foto: se mostrará un icono 🍽️. Si eliges una, se reduce antes de guardarla para no llenar el almacenamiento.</p>`;
+  return `<img class="meal-img" src="${esc(recipeEditor.photo)}" alt="Foto de la receta">
+    <button class="danger small" style="margin-top:8px" onclick="removeRecipePhoto()">Quitar foto</button>`;
+}
+function removeRecipePhoto(){
+  if(recipeEditor) recipeEditor.photo="";
+  const el=$("#rf-photo-preview"); if(el) el.innerHTML=recipePhotoPreviewHtml();
+}
+function onRecipePhoto(input){
+  const file=input.files&&input.files[0]; if(!file||!recipeEditor) return;
+  const img=new Image(), url=URL.createObjectURL(file);
+  img.onload=()=>{
+    /* Reduce a máx. 800 px de lado, JPEG; si aun así pesa mucho para
+       localStorage, reintenta más pequeña. */
+    const attempts=[[800,0.8],[600,0.72],[480,0.65]];
+    let dataUrl="";
+    for(const [maxSide,q] of attempts){
+      const scale=Math.min(1,maxSide/Math.max(img.naturalWidth,img.naturalHeight));
+      const c=document.createElement("canvas");
+      c.width=Math.max(1,Math.round(img.naturalWidth*scale));
+      c.height=Math.max(1,Math.round(img.naturalHeight*scale));
+      c.getContext("2d").drawImage(img,0,0,c.width,c.height);
+      dataUrl=c.toDataURL("image/jpeg",q);
+      if(dataUrl.length<=380000) break;
+    }
+    URL.revokeObjectURL(url);
+    recipeEditor.photo=dataUrl;
+    const el=$("#rf-photo-preview"); if(el) el.innerHTML=recipePhotoPreviewHtml();
+    toast("Foto lista (reducida a "+Math.round(dataUrl.length*3/4/1024)+" KB aprox.)");
+  };
+  img.onerror=()=>{ URL.revokeObjectURL(url); toast("No se pudo leer esa imagen"); };
+  img.src=url;
+}
+function calcRecipeKcal(){
+  const v=id=>parseFloat(($("#"+id).value||"0").replace(",","."))||0;
+  const kcal=kcalFromMacros(v("rf-protein"),v("rf-carbs"),v("rf-fat"));
+  $("#rf-kcal").value=kcal;
+  toast(kcal?`Kcal calculadas: ${kcal}`:"Pon primero proteína, hidratos y grasa");
+}
+function saveRecipeForm(){
+  if(!recipeEditor) return;
+  const v=id=>parseFloat(($("#"+id).value||"0").replace(",","."))||0;
+  const draft={name:$("#rf-name").value.trim(),
+    meals:RECIPE_MEALS.filter(m=>$("#rf-meal-"+m).checked),
+    minutes:v("rf-minutes"),
+    ingredients:$("#rf-ingredients").value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean),
+    instructions:$("#rf-instructions").value.trim(),
+    kcal:v("rf-kcal"),protein:v("rf-protein"),carbs:v("rf-carbs"),fat:v("rf-fat"),
+    image:recipeEditor.photo||"",adaptedFrom:recipeEditor.adaptedFrom};
+  if(!(draft.kcal>0)&&(draft.protein>0||draft.carbs>0||draft.fat>0))
+    draft.kcal=kcalFromMacros(draft.protein,draft.carbs,draft.fat);
+  const errors=validateRecipeDraft(draft);
+  if(errors.length){ toast(errors[0]); return; }
+  const now=new Date().toISOString();
+  const prevCustom=JSON.stringify(S.customRecipes||[]);
+  let saved;
+  if(recipeEditor.mode==="edit"){
+    const i=(S.customRecipes||[]).findIndex(r=>r.id===recipeEditor.id);
+    if(i<0){ toast("Esa receta ya no existe"); return; }
+    saved=normalizeCustomRecipe({...S.customRecipes[i],...draft,updatedAt:now},uid);
+    S.customRecipes[i]=saved;
+  }else{
+    saved=normalizeCustomRecipe({...draft,id:recipeEditor.draftId||("custom-"+uid()),
+      createdAt:now,updatedAt:now},uid);
+    S.customRecipes=[...(S.customRecipes||[]),saved];
+  }
+  if(!save()){ /* cuota llena (foto grande): deshacer y dejar el formulario abierto */
+    S.customRecipes=JSON.parse(prevCustom);
+    toast("No cupo en el almacenamiento: quita la foto o elige una más pequeña y reintenta.");
+    return;
+  }
+  recipeEditor=null;
+  refreshShoppingIfExists();
+  closeSheet(); render();
+  toast(`Receta «${saved.name}» guardada`);
+}
+function deleteCustomRecipe(id){
+  const r=(S.customRecipes||[]).find(x=>x.id===id);
+  if(!r){ toast("Las recetas predefinidas no se pueden borrar"); return; }
+  ensurePlan();
+  const inPlan=S.plan.days.some(d=>d.meals.some(m=>m.recipeId===id));
+  if(!confirm(`¿Borrar tu receta «${r.name}»?${inPlan?" Está en el plan: esas comidas se sustituirán por otra receta de la misma comida.":""} No se puede deshacer.`)) return;
+  S.customRecipes=S.customRecipes.filter(x=>x.id!==id);
+  let replaced=0;
+  if(inPlan){
+    replaced=replaceRecipeInPlan(S.plan.days,id,
+      slot=>{ const list=eligibleRecipes(slot); return list.length?list[0]:null; },
+      (m,rep)=>{ m.serving=servingFor(rep,m.slot); });
+  }
+  save(); refreshShoppingIfExists(); closeSheet(); render();
+  toast(replaced?`Receta borrada y ${replaced} comida(s) del plan sustituidas`:"Receta borrada");
 }
 function viewCompra(){
   const cats=[...new Set(S.shopping.map(i=>i.cat))];
@@ -491,7 +876,7 @@ function viewPerfil(){
   ${calcCard()}
   ${healthSectionHtml()}
   <div class="card"><h3>Copia de seguridad</h3>
-    <p class="small-text">Exporta un JSON con tu perfil, plan, registros, foto, sesiones de running planificadas, carreras con sus recorridos y datos de salud importados. Guárdalo fuera del iPhone: si borras la app o los datos de Safari, esta copia es tu respaldo.</p>
+    <p class="small-text">Exporta un JSON con tu perfil, plan, recetas propias/adaptadas (con sus fotos), registros, foto, sesiones de running planificadas, carreras con sus recorridos y datos de salud importados. Guárdalo fuera del iPhone: si borras la app o los datos de Safari, esta copia es tu respaldo.</p>
     <div class="row" style="flex-wrap:wrap"><button class="secondary small" onclick="exportJSON()">Exportar copia JSON</button>
     <label style="margin:0;background:var(--card2);border:1px solid var(--border);border-radius:10px;padding:8px 12px;color:var(--text);font-weight:600;cursor:pointer">
       Importar copia<input type="file" accept="application/json,.json" hidden onchange="importJSON(this)"></label></div></div>
@@ -499,7 +884,7 @@ function viewPerfil(){
     <p class="small-text">Tus recorridos GPS se guardan <b>solo en este móvil</b> (localStorage), igual que el resto de tus datos: Björn Fit no tiene servidor ni cuentas y no sube tus carreras a ningún sitio. Lo único que se descarga de internet son las teselas del mapa de OpenStreetMap para dibujar el fondo; eso muestra a OpenStreetMap la zona aproximada del mapa que estás viendo (como cualquier web con mapa), pero no tu recorrido ni tu identidad. Ojo: la copia JSON exportada sí incluye tus carreras y recorridos, así que guárdala como un archivo privado.</p></div>
   <div class="card"><h3>Acerca de Björn Fit</h3>
     <img class="promo" src="assets/promo_bjorn_fit.webp" alt="Foto promocional de Björn Fit" loading="lazy">
-    <p class="small-text">Imagen promocional aportada por Ivan. Fotos de comidas y ejercicios generadas con IA a partir de fotos aportadas por Ivan; la técnica mostrada es orientativa y no sustituye instrucción profesional. Björn Fit PWA v0.6.0 · funciona sin conexión tras la primera carga (el mapa de running necesita conexión para descargar teselas de © OpenStreetMap contributors).</p></div>
+    <p class="small-text">Imagen promocional aportada por Ivan. Fotos de comidas y ejercicios generadas con IA a partir de fotos aportadas por Ivan; la técnica mostrada es orientativa y no sustituye instrucción profesional. Björn Fit PWA v0.6.1 · funciona sin conexión tras la primera carga (el mapa de running necesita conexión para descargar teselas de © OpenStreetMap contributors).</p></div>
   <button class="danger" style="width:100%" onclick="wipeData()">Borrar todos mis datos</button>`;
 }
 function saveProfile(){
@@ -519,7 +904,7 @@ function onPhoto(input){
 }
 function delPhoto(){ S.photo=null; save(); render(); }
 function exportJSON(){
-  const blob=new Blob([JSON.stringify({app:"BjornFitPWA",version:1,exportedAt:new Date().toISOString(),state:S},null,1)],{type:"application/json"});
+  const blob=new Blob([JSON.stringify({app:"BjornFitPWA",version:1,appVersion:"0.6.1",exportedAt:new Date().toISOString(),state:S},null,1)],{type:"application/json"});
   const a=document.createElement("a"); a.href=URL.createObjectURL(blob);
   a.download="bjornfit-copia-"+todayStr()+".json"; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),4000);
 }
@@ -530,6 +915,7 @@ function importJSON(input){
       if(!st.profile) throw 0;
       if(runRec){ stopRunWatch(); stopRunTimer(); releaseRunWakeLock(); runRec=null; clearRunDraft(); }
       S=Object.assign(defaultState(),st); S.profile=Object.assign(defaultState().profile,st.profile);
+      normalizeRecipesState();
       normalizeRunningState();
       normalizeHealthState();
       S.onboarded=true; save(); render(); toast("Copia restaurada");
@@ -537,7 +923,7 @@ function importJSON(input){
   });
 }
 function wipeData(){
-  if(confirm("¿Borrar perfil, plan, registros, sesiones, carreras con sus recorridos, datos de salud y foto de este iPhone? No se puede deshacer.")){
+  if(confirm("¿Borrar perfil, plan, recetas propias/adaptadas, registros, sesiones, carreras con sus recorridos, datos de salud y foto de este iPhone? No se puede deshacer.")){
     if(runRec){ stopRunWatch(); stopRunTimer(); releaseRunWakeLock(); runRec=null; }
     clearRunDraft();
     localStorage.removeItem(LS_KEY); S=defaultState(); tab="hoy"; render();
@@ -1390,10 +1776,10 @@ function healthSectionHtml(){
   </div>`;
 }
 
-const TABS=[["hoy","🏠","Hoy"],["nutricion","🥗","Nutrición"],["entreno","🏋️","Entreno"],["progreso","📈","Progreso"],["perfil","👤","Perfil"]];
+const TABS=[["hoy","🏠","Hoy"],["nutricion","🥗","Nutrición"],["recetas","📖","Recetas"],["entreno","🏋️","Entreno"],["progreso","📈","Progreso"],["perfil","👤","Perfil"]];
 function render(){
   ensurePlan();
-  const views={hoy:viewHoy,nutricion:viewNutricion,entreno:viewEntreno,progreso:viewProgreso,perfil:viewPerfil};
+  const views={hoy:viewHoy,nutricion:viewNutricion,recetas:viewRecetas,entreno:viewEntreno,progreso:viewProgreso,perfil:viewPerfil};
   $("#app").innerHTML = S.onboarded
     ? `<main>${views[tab]()}</main><nav id="tabs">${TABS.map(([id,ic,l])=>
         `<button class="${tab===id?"active":""}" onclick="tab='${id}';render();window.scrollTo(0,0)"><span class="ic">${ic}</span>${l}</button>`).join("")}</nav>`

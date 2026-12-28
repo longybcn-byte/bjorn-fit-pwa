@@ -1,10 +1,23 @@
-# Björn Fit PWA v0.6.0 (iPhone, coste cero)
+# Björn Fit PWA v0.6.1 (iPhone, coste cero)
 
 PWA estática sin cuentas ni servidor: HTML/CSS/JS vanilla, datos en `localStorage`
-del propio iPhone. Incluye Hoy, Nutrición (plan semanal, recetas, lista de la
-compra), Entreno (días editables, biblioteca de 26 ejercicios, sesión guiada con
+del propio iPhone. Incluye Hoy, Nutrición (plan semanal y lista de la compra),
+Recetas, Entreno (días editables, biblioteca de 26 ejercicios, sesión guiada con
 temporizador), Progreso y Perfil (foto local, modelo masculino/femenino,
-exportar/importar copia JSON). v0.5.1: sesiones de running con GPS integradas en el plan semanal junto al gym (día de la semana + objetivo opcional en km/min), grabación con mapa OpenStreetMap en canvas propio (© OpenStreetMap contributors; teselas sin precachear, caché HTTP normal), distancia/tiempo/ritmo medio y actual, pausa/reanudar, historial con mapa del recorrido y km de la semana en Progreso, registro manual si no hay GPS y nota de privacidad en Perfil. Los recorridos viven solo en el móvil; la copia JSON los incluye. v0.6.0: salud desde Apple Salud mediante archivo JSON/CSV generado por un
+exportar/importar copia JSON). v0.6.1: al pulsar «Cambiar» en una comida del
+plan se abre un selector con todas las recetas adecuadas para esa comida
+(desayuno/comida/cena/snack) —las 21 predefinidas y las propias/adaptadas— con
+foto, kcal/macros, buscador y opción aleatoria; al elegir se recalculan ración
+y kcal/macros del día. Nueva pestaña «Recetas» agrupada/filtrable por comida
+del día (y «Mías») con ficha completa, crear recetas propias (nombre, comida(s),
+ingredientes con cantidades, kcal/macros editables con cálculo desde macros y
+foto opcional reducida antes de guardarla en `localStorage`), adaptar una
+existente como copia editable sin tocar el original, y editar/borrar las
+propias (las predefinidas no se borran; si una propia borrada estaba en el
+plan, esas comidas se sustituyen por otra receta de la misma comida). Las
+propias/adaptadas entran en el selector, en la generación automática del plan
+y en la lista de la compra cuando están en el plan, y viajan en la copia JSON
+(las copias antiguas sin recetas propias siguen restaurando). v0.5.1: sesiones de running con GPS integradas en el plan semanal junto al gym (día de la semana + objetivo opcional en km/min), grabación con mapa OpenStreetMap en canvas propio (© OpenStreetMap contributors; teselas sin precachear, caché HTTP normal), distancia/tiempo/ritmo medio y actual, pausa/reanudar, historial con mapa del recorrido y km de la semana en Progreso, registro manual si no hay GPS y nota de privacidad en Perfil. Los recorridos viven solo en el móvil; la copia JSON los incluye. v0.6.0: salud desde Apple Salud mediante archivo JSON/CSV generado por un
 Atajo de iOS (iOS no deja a una PWA leer HealthKit directamente): importación
 en Perfil → Salud con instrucciones paso a paso para crear el atajo, fusión
 sin duplicar por fecha/tipo, tarjeta de salud en Hoy y Perfil (pasos, sueño,
@@ -26,7 +39,7 @@ El service worker solo funciona en `localhost` o HTTPS.
 ## Desplegar gratis (elegir uno, no hecho aún)
 
 **Cloudflare Pages (recomendado):** cuenta gratuita → Workers & Pages → Create →
-Pages → Upload assets → subir el contenido de esta carpeta (o `BjornFit-PWA-v0.6.0.zip`
+Pages → Upload assets → subir el contenido de esta carpeta (o `BjornFit-PWA-v0.6.1.zip`
 descomprimido). Queda en `https://<proyecto>.pages.dev` con HTTPS, necesario para
 instalar la PWA y para el modo offline.
 
