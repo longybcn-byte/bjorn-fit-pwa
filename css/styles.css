@@ -93,3 +93,14 @@ nav#tabs button{font-size:10.5px;padding-left:1px;padding-right:1px}
 .picker-current{border-color:var(--ok)}
 .check-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:4px}
 .check-item{display:flex;align-items:center;gap:9px;background:var(--card2);border:1px solid var(--border);border-radius:12px;padding:10px 12px;margin:0;font-size:15px;color:var(--text);cursor:pointer}
+
+/* v0.6.2: filas de ingredientes, parciales por km */
+.ing-row{display:flex;gap:6px;align-items:center;margin:6px 0}
+.ing-row .ing-qty{width:104px;flex:none}
+.ing-row .ing-name{min-width:0}
+.ing-row .ing-btn{flex:none;padding:7px 9px}
+.ing-row button:disabled{opacity:.35}
+table.splits{width:100%;border-collapse:collapse;font-size:14px;margin:6px 0 10px}
+table.splits th,table.splits td{text-align:right;padding:6px 8px;border-bottom:1px solid var(--border);font-variant-numeric:tabular-nums}
+table.splits th{color:var(--muted);font-weight:600}
+table.splits th:first-child,table.splits td:first-child{text-align:left}

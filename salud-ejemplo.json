@@ -4,10 +4,34 @@
   "exportedAt": "2026-12-28T09:00:00+01:00",
   "source": "Apple Salud",
   "days": [
-    {"date": "2026-12-27", "steps": 10240, "sleepHours": 7.6, "restingHeartRate": 57, "activeKcal": 640, "weightKg": 65.1},
-    {"date": "2026-12-28", "steps": 8432, "sleepHours": 7.4, "restingHeartRate": 58, "activeKcal": 512, "weightKg": 64.8}
+    {
+      "date": "2026-12-27",
+      "steps": 10240,
+      "sleepHours": 7.6,
+      "restingHeartRate": 57,
+      "activeKcal": 640,
+      "weightKg": 65.1
+    },
+    {
+      "date": "2026-12-28",
+      "steps": 8432,
+      "sleepHours": 7.4,
+      "restingHeartRate": 58,
+      "activeKcal": 512,
+      "weightKg": 64.8
+    }
   ],
   "workouts": [
-    {"date": "2026-12-28", "type": "running", "title": "Carrera", "durationMinutes": 32, "distanceKm": 5.4, "activeKcal": 340}
+    {
+      "date": "2026-12-28",
+      "type": "running",
+      "title": "Carrera",
+      "start": "2026-12-28T07:30:00+01:00",
+      "durationMinutes": 32,
+      "distanceKm": 5.4,
+      "activeKcal": 340,
+      "avgHeartRate": 152,
+      "maxHeartRate": 171
+    }
   ]
 }

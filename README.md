@@ -1,10 +1,31 @@
-# Björn Fit PWA v0.6.1 (iPhone, coste cero)
+# Björn Fit PWA v0.6.2 (iPhone, coste cero)
 
 PWA estática sin cuentas ni servidor: HTML/CSS/JS vanilla, datos en `localStorage`
 del propio iPhone. Incluye Hoy, Nutrición (plan semanal y lista de la compra),
 Recetas, Entreno (días editables, biblioteca de 26 ejercicios, sesión guiada con
 temporizador), Progreso y Perfil (foto local, modelo masculino/femenino,
-exportar/importar copia JSON). v0.6.1: al pulsar «Cambiar» en una comida del
+exportar/importar copia JSON). v0.6.2: editor de recetas con ingredientes como filas editables
+(cantidad + nombre, añadir/quitar/reordenar con ↑/↓; se guardan como las
+mismas líneas de siempre, sin romper la lista de la compra ni recetas
+antiguas); detalle de carrera al tocarla en el historial (mapa OSM, fecha/
+hora, distancia, tiempo total y en movimiento, velocidad y ritmo medios,
+parciales por km, calorías, desnivel positivo/negativo con histéresis de
+3 m si hay altitud —la grabación GPS la captura si iOS la entrega—, FC
+media/máxima si hay dato, origen app/manual/Strava y pausas estimadas);
+tarjeta «Calorías gastadas» en Hoy bajo el objetivo (basal prorrateado +
+fuerza + running + otra actividad/pasos, estimación a día completo, con
+deduplicación: una sesión registrada en la app y en Salud/Strava a la vez
+se cuenta una sola vez, con kcal de Salud > Strava > estimación neta);
+importación desde Strava por archivo GPX/TCX en Perfil y en Running (sin
+credenciales; FIT no se acepta, exportar GPX/TCX desde Strava web; la API
+automática requiere registrar una app de desarrollador en Strava, pendiente
+de Ivan), con deduplicación al importar (enriquece la existente sin
+duplicar); instrucciones del Atajo de iOS actualizadas para incluir
+`workouts[]` con inicio/duración/distancia/kcal/FC (así Björn Fit sabe si
+hubo sesiones y no duplica calorías; archivos antiguos sin `workouts`
+siguen importando) y `salud-ejemplo.json` con sesión de ejemplo con FC.
+La copia JSON incluye los campos nuevos y las copias antiguas restauran
+con valores por defecto. v0.6.1: al pulsar «Cambiar» en una comida del
 plan se abre un selector con todas las recetas adecuadas para esa comida
 (desayuno/comida/cena/snack) —las 21 predefinidas y las propias/adaptadas— con
 foto, kcal/macros, buscador y opción aleatoria; al elegir se recalculan ración
@@ -39,7 +60,7 @@ El service worker solo funciona en `localhost` o HTTPS.
 ## Desplegar gratis (elegir uno, no hecho aún)
 
 **Cloudflare Pages (recomendado):** cuenta gratuita → Workers & Pages → Create →
-Pages → Upload assets → subir el contenido de esta carpeta (o `BjornFit-PWA-v0.6.1.zip`
+Pages → Upload assets → subir el contenido de esta carpeta (o `BjornFit-PWA-v0.6.2.zip`
 descomprimido). Queda en `https://<proyecto>.pages.dev` con HTTPS, necesario para
 instalar la PWA y para el modo offline.
 

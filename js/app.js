@@ -1,7 +1,9 @@
 "use strict";
-/* Björn Fit PWA v0.6.1 — datos locales en este dispositivo, sin cuentas ni servidor.
-   v0.6.1: selector de recetas al cambiar una comida y sección «Recetas» con
-   recetas propias/adaptadas guardadas en localStorage (S.customRecipes). */
+/* Björn Fit PWA v0.6.2 — datos locales en este dispositivo, sin cuentas ni servidor.
+   v0.6.2: ingredientes por filas, detalle de carrera (desnivel, parciales,
+   FC), «Calorías gastadas» con deduplicación app/Salud/Strava e importación
+   Strava por archivo GPX/TCX. v0.6.1: selector de recetas y sección
+   «Recetas» con recetas propias/adaptadas en localStorage (S.customRecipes). */
 const {recipes: RECIPES, exercises: EXERCISES} = window.BF_DATA;
 /* Busca también en las recetas propias/adaptadas (S se inicializa justo debajo;
    esta función solo se llama con S ya creado). */
@@ -92,7 +94,7 @@ function validateRecipeDraft(d){
   if(!recipeMealsOf(d).length||!(d.meals||[]).filter(m=>RECIPE_MEALS.includes(m)).length)
     errors.push("Elige al menos una comida del día (desayuno, comida, cena o snack).");
   if(!(d.ingredients||[]).filter(x=>String(x).trim()).length)
-    errors.push("Añade al menos un ingrediente, uno por línea.");
+    errors.push("Añade al menos un ingrediente.");
   if(!(Number(d.kcal)>0)&&!(Number(d.protein)>0)&&!(Number(d.carbs)>0)&&!(Number(d.fat)>0))
     errors.push("Indica las kcal o los macros por ración.");
   return errors;
@@ -107,6 +109,51 @@ function replaceRecipeInPlan(days,deletedId,replacementFor,onReplace){
     if(rep){ m.recipeId=rep.id; m.consumed=false; if(onReplace) onReplace(m,rep); changed++; }
   }));
   return changed;
+}
+/* v0.6.2: ingredientes como filas editables {qty,name}. Se serializan a las
+   mismas líneas «cantidad nombre» de siempre (ingredients sigue siendo un
+   array de líneas: lista de la compra y recetas antiguas intactas).
+   Parseo seguro: cantidad = prefijo numérico (entero, decimal o fracción,
+   también mixta «1 1/2») con unidad opcional de una lista cerrada; si no
+   encaja, cantidad vacía y nombre = línea entera. */
+const INGREDIENT_UNITS=["g","kg","mg","ml","cl","l","ud","uds","unidad","unidades",
+  "cucharada","cucharadas","cucharadita","cucharaditas","taza","tazas","vaso","vasos",
+  "diente","dientes","loncha","lonchas","rebanada","rebanadas","pieza","piezas",
+  "lata","latas","bote","botes","sobre","sobres","puñado","puñados","rama","ramas",
+  "hoja","hojas","filete","filetes"];
+function parseIngredientLine(line){
+  const s=String(line||"").trim();
+  if(!s) return {qty:"",name:""};
+  const m=s.match(/^(\d+\s+\d+\/\d+|\d+\/\d+|\d+(?:[.,]\d+)?)\s*([A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+)?\s+(.+)$/);
+  if(m){
+    const unit=(m[2]||"").toLowerCase();
+    if(m[2]&&INGREDIENT_UNITS.includes(unit))
+      return {qty:(m[1].replace(/\s+/g," ")+" "+unit),name:m[3].trim()};
+    if(!m[2]) return {qty:m[1].replace(/\s+/g," "),name:m[3].trim()};
+    /* número + palabra que no es unidad: «2 huevos» -> cantidad «2» */
+    return {qty:m[1].replace(/\s+/g," "),name:(m[2]+" "+m[3]).trim()};
+  }
+  const attached=s.match(/^(\d+(?:[.,]\d+)?)(g|kg|mg|ml|cl|l)\s+(.+)$/i);
+  if(attached) return {qty:attached[1]+" "+attached[2].toLowerCase(),name:attached[3].trim()};
+  return {qty:"",name:s};
+}
+function ingredientRowsFromLines(lines){
+  const rows=(Array.isArray(lines)?lines:[]).map(parseIngredientLine).filter(r=>r.name||r.qty);
+  return rows.length?rows:[{qty:"",name:""}];
+}
+function serializeIngredientRows(rows){
+  return (Array.isArray(rows)?rows:[])
+    .map(r=>({qty:String(r&&r.qty||"").trim().replace(/\s+/g," "),
+               name:String(r&&r.name||"").trim().replace(/\s+/g," ")}))
+    .filter(r=>r.name)
+    .map(r=>r.qty?r.qty+" "+r.name:r.name);
+}
+function moveIngredientRow(rows,idx,dir){
+  const out=(Array.isArray(rows)?rows:[]).slice();
+  const j=idx+dir;
+  if(idx<0||idx>=out.length||j<0||j>=out.length) return out;
+  const tmp=out[idx]; out[idx]=out[j]; out[j]=tmp;
+  return out;
 }
 /* RECIPE-PURE-END */
 function allRecipes(){ return RECIPES.concat(S.customRecipes||[]); }
@@ -382,6 +429,36 @@ function coachTip(){
   if(!trained) return "Aún no hay entreno registrado hoy. Si toca, empieza con el primer ejercicio: el resto sale solo.";
   return "Buen ritmo hoy. Mantén el plan, hidrátate y prepara la comida de mañana.";
 }
+/* v0.6.2: «Calorías gastadas» de hoy (derivado: se recalcula al registrar
+   o importar; fórmula documentada en el bloque ENERGY-PURE). */
+function burnedToday(){
+  const now=new Date();
+  normalizeHealthState();
+  return computeBurnedCalories({
+    bmr:nutrition().bmr,weightKg:S.profile.weight,date:todayStr(),
+    minutesElapsed:now.getHours()*60+now.getMinutes()+now.getSeconds()/60,
+    runs:S.runs,sessions:S.sessions,
+    healthWorkouts:S.health.workouts,
+    healthDay:S.health.days[todayStr()]||null});
+}
+function burnedCardHtml(){
+  const b=burnedToday();
+  const row=(label,val)=>`<div class="row" style="justify-content:space-between;margin:4px 0">
+    <span>${label}</span><b>${fmt(val)} kcal</b></div>`;
+  return `<div class="card"><h3>🔥 Calorías gastadas</h3>
+    <div class="row"><div class="grow"><div class="small-text">Total hasta ahora</div>
+    <div class="big">${fmt(b.total)} <span class="small-text">kcal</span></div></div>
+    <div style="text-align:right"><div class="small-text">Estimación a día completo</div>
+    <div class="big" style="color:var(--accent2)">${fmt(b.fullDayEstimate)}</div>
+    <div class="small-text">kcal</div></div></div>
+    ${row("Basal hasta ahora (BMR prorrateado)",b.basalSoFar)}
+    ${row("Fuerza",b.strengthKcal)}
+    ${row("Running",b.runningKcal)}
+    ${row("Otra actividad / pasos",b.otherKcal)}
+    ${b.hasActivityData?"":'<p class="small-text">Sin datos de actividad de hoy todavía: importa Salud o registra una sesión y se recalcula solo.</p>'}
+    <p class="small-text">Son estimaciones; las sesiones registradas en la app y en Salud a la vez se cuentan una sola vez.</p>
+  </div>`;
+}
 function viewHoy(){
   const n=nutrition(), c=consumedToday(), day=planDay(todayStr());
   const pct=Math.min(100,n.target?c.kcal/n.target*100:0);
@@ -394,6 +471,7 @@ function viewHoy(){
     <div class="progress"><div style="width:${pct}%"></div></div>
     ${macroChips({kcal:c.kcal,protein:c.protein,carbs:c.carbs,fat:c.fat})}
     <p class="small-text">Objetivo: proteína ${fmt(n.protein)} g · hidratos ${fmt(n.carbs)} g · grasa ${fmt(n.fat)} g</p></div>
+  ${burnedCardHtml()}
   <div class="info">💬 <b>Coach:</b> ${esc(coachTip())}</div>
   ${healthCardHtml()}
   <h2>Comidas de hoy</h2>
@@ -500,14 +578,16 @@ function openRecipeEditor(id){
   const existing=id?recipeById(id):null;
   if(existing&&!existing.custom){ adaptRecipe(id); return; }
   recipeEditor={mode:existing?"edit":"new",id:existing?existing.id:null,
-    adaptedFrom:existing?existing.adaptedFrom:null,photo:existing?existing.image:""};
+    adaptedFrom:existing?existing.adaptedFrom:null,photo:existing?existing.image:"",
+    ingredientRows:ingredientRowsFromLines(existing?existing.ingredients:[])};
   showRecipeForm(existing||{name:"",meals:["Comida"],minutes:"",ingredients:[],instructions:"",
     kcal:"",protein:"",carbs:"",fat:"",image:""});
 }
 function adaptRecipe(id){
   const source=recipeById(id); if(!source) return;
   const draft=cloneRecipeForAdapt(source,"custom-"+uid(),new Date().toISOString());
-  recipeEditor={mode:"adapt",id:null,adaptedFrom:source.id,photo:draft.image,draftId:draft.id};
+  recipeEditor={mode:"adapt",id:null,adaptedFrom:source.id,photo:draft.image,draftId:draft.id,
+    ingredientRows:ingredientRowsFromLines(draft.ingredients)};
   showRecipeForm(draft);
   toast("Copia editable creada como borrador: ajusta y guarda");
 }
@@ -527,9 +607,10 @@ function showRecipeForm(r){
           Elegir foto<input type="file" accept="image/*" hidden onchange="onRecipePhoto(this)"></label></div>
     </div>
     <div id="rf-photo-preview" style="margin-top:10px">${recipePhotoPreviewHtml()}</div>
-    <label>Ingredientes (uno por línea, con cantidad si puedes: «200 g pollo»)</label>
-    <textarea id="rf-ingredients" rows="6" placeholder="200 g pechuga de pollo&#10;90 g arroz en seco&#10;10 g aceite de oliva">${esc((r.ingredients||[]).join("\n"))}</textarea>
-    <p class="small-text">Con el formato «cantidad unidad ingrediente» la lista de la compra suma cantidades; sin cantidad saldrá «al gusto».</p>
+    <label>Ingredientes (cantidad + nombre, una fila por ingrediente)</label>
+    <div id="rf-ingredient-rows">${ingredientRowsHtml()}</div>
+    <button type="button" class="secondary small" style="margin-top:8px" onclick="addIngredientRow()">Añadir ingrediente</button>
+    <p class="small-text">Cantidad con unidad si puedes («200 g», «1/2», «2 cucharadas»): así la lista de la compra suma cantidades. Sin cantidad saldrá «al gusto».</p>
     <label>Preparación (opcional)</label>
     <textarea id="rf-instructions" rows="4" placeholder="Cómo se prepara…">${esc(r.instructions||"")}</textarea>
     <h3 style="margin-top:16px">Kcal y macros por ración</h3>
@@ -547,6 +628,58 @@ function showRecipeForm(r){
       <button onclick="saveRecipeForm()">${recipeEditor.mode==="edit"?"Guardar cambios":"Guardar receta"}</button>
       <button class="secondary" onclick="recipeEditor=null;closeSheet()">Cancelar</button>
     </div>`);
+}
+/* v0.6.2: filas editables de ingredientes (cantidad + nombre, ✕, ↑/↓).
+   El borrador vive en recipeEditor.ingredientRows; al guardar se serializa
+   a las líneas de siempre. */
+function ingredientRowsHtml(){
+  const rows=(recipeEditor&&recipeEditor.ingredientRows)||[{qty:"",name:""}];
+  return rows.map((r,i)=>`<div class="ing-row">
+    <input class="ing-qty" value="${esc(r.qty)}" placeholder="200 g" aria-label="Cantidad del ingrediente ${i+1}">
+    <input class="ing-name grow" value="${esc(r.name)}" placeholder="pechuga de pollo" aria-label="Nombre del ingrediente ${i+1}">
+    <button type="button" class="secondary small ing-btn" onclick="moveIngredientRowUI(${i},-1)" ${i===0?"disabled":""} aria-label="Subir ingrediente">↑</button>
+    <button type="button" class="secondary small ing-btn" onclick="moveIngredientRowUI(${i},1)" ${i===rows.length-1?"disabled":""} aria-label="Bajar ingrediente">↓</button>
+    <button type="button" class="danger small ing-btn" onclick="removeIngredientRow(${i})" aria-label="Quitar ingrediente">✕</button>
+  </div>`).join("");
+}
+function syncIngredientRowsFromDom(){
+  if(!recipeEditor) return;
+  if(typeof document.querySelectorAll!=="function") return;
+  const els=document.querySelectorAll(".ing-row");
+  if(!els||!els.length) return;
+  recipeEditor.ingredientRows=[...els].map(el=>({
+    qty:(el.querySelector(".ing-qty")||{}).value||"",
+    name:(el.querySelector(".ing-name")||{}).value||""}));
+}
+function refreshIngredientRows(){
+  const el=$("#rf-ingredient-rows");
+  if(el) el.innerHTML=ingredientRowsHtml();
+}
+function addIngredientRow(){
+  syncIngredientRowsFromDom();
+  recipeEditor.ingredientRows.push({qty:"",name:""});
+  refreshIngredientRows();
+}
+function removeIngredientRow(i){
+  syncIngredientRowsFromDom();
+  recipeEditor.ingredientRows.splice(i,1);
+  if(!recipeEditor.ingredientRows.length) recipeEditor.ingredientRows=[{qty:"",name:""}];
+  refreshIngredientRows();
+}
+function moveIngredientRowUI(i,dir){
+  syncIngredientRowsFromDom();
+  recipeEditor.ingredientRows=moveIngredientRow(recipeEditor.ingredientRows,i,dir);
+  refreshIngredientRows();
+}
+function recipeIngredientsFromForm(){
+  syncIngredientRowsFromDom();
+  const rows=(recipeEditor&&recipeEditor.ingredientRows)||[];
+  const lines=serializeIngredientRows(rows);
+  if(lines.length) return lines;
+  /* compatibilidad: formulario antiguo con textarea (tests v0.6.1) */
+  const ta=$("#rf-ingredients");
+  if(ta&&ta.value) return ta.value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+  return lines;
 }
 function recipePhotoPreviewHtml(){
   if(!recipeEditor||!recipeEditor.photo) return `<p class="small-text">Sin foto: se mostrará un icono 🍽️. Si eliges una, se reduce antes de guardarla para no llenar el almacenamiento.</p>`;
@@ -594,7 +727,7 @@ function saveRecipeForm(){
   const draft={name:$("#rf-name").value.trim(),
     meals:RECIPE_MEALS.filter(m=>$("#rf-meal-"+m).checked),
     minutes:v("rf-minutes"),
-    ingredients:$("#rf-ingredients").value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean),
+    ingredients:recipeIngredientsFromForm(),
     instructions:$("#rf-instructions").value.trim(),
     kcal:v("rf-kcal"),protein:v("rf-protein"),carbs:v("rf-carbs"),fat:v("rf-fat"),
     image:recipeEditor.photo||"",adaptedFrom:recipeEditor.adaptedFrom};
@@ -732,7 +865,7 @@ function delDay(id){ if(confirm("¿Eliminar este día de entrenamiento?")){S.wor
 function addDay(){ S.workoutDays.push({id:uid(),name:"Día "+(S.workoutDays.length+1),exercises:[]}); save(); render(); }
 function startSession(dayId){
   const day=S.workoutDays.find(x=>x.id===dayId); if(!day||!day.exercises.length){toast("Añade ejercicios primero");return;}
-  S.activeSession={id:uid(),date:todayStr(),dayName:day.name,
+  S.activeSession={id:uid(),date:todayStr(),startedAt:new Date().toISOString(),dayName:day.name,
     entries:day.exercises.map(x=>({exerciseId:x.exerciseId,rest:x.rest,
       sets:Array.from({length:x.sets},()=>({kg:"",reps:x.reps,done:false}))}))};
   save(); tab="entreno"; render();
@@ -774,6 +907,7 @@ function addSet(ei){ const en=S.activeSession.entries[ei]; const last=en.sets[en
   en.sets.push({kg:last.kg,reps:last.reps,done:false}); save(); render(); }
 function finishSession(){
   const s=S.activeSession;
+  if(s.startedAt) s.durationSec=Math.max(0,Math.round((Date.now()-Date.parse(s.startedAt))/1000));
   s.entries.forEach(en=>en.sets=en.sets.filter(set=>set.done||set.kg>0));
   s.entries=s.entries.filter(en=>en.sets.length);
   if(s.entries.length){ S.sessions.unshift(s); toast("Sesión guardada 💪"); } else toast("Sesión sin series registradas");
@@ -875,6 +1009,7 @@ function viewPerfil(){
     <button style="width:100%;margin-top:16px" onclick="saveProfile()">Guardar y recalcular plan</button></div>
   ${calcCard()}
   ${healthSectionHtml()}
+  ${stravaImportHtml("strava-file-perfil")}
   <div class="card"><h3>Copia de seguridad</h3>
     <p class="small-text">Exporta un JSON con tu perfil, plan, recetas propias/adaptadas (con sus fotos), registros, foto, sesiones de running planificadas, carreras con sus recorridos y datos de salud importados. Guárdalo fuera del iPhone: si borras la app o los datos de Safari, esta copia es tu respaldo.</p>
     <div class="row" style="flex-wrap:wrap"><button class="secondary small" onclick="exportJSON()">Exportar copia JSON</button>
@@ -884,7 +1019,7 @@ function viewPerfil(){
     <p class="small-text">Tus recorridos GPS se guardan <b>solo en este móvil</b> (localStorage), igual que el resto de tus datos: Björn Fit no tiene servidor ni cuentas y no sube tus carreras a ningún sitio. Lo único que se descarga de internet son las teselas del mapa de OpenStreetMap para dibujar el fondo; eso muestra a OpenStreetMap la zona aproximada del mapa que estás viendo (como cualquier web con mapa), pero no tu recorrido ni tu identidad. Ojo: la copia JSON exportada sí incluye tus carreras y recorridos, así que guárdala como un archivo privado.</p></div>
   <div class="card"><h3>Acerca de Björn Fit</h3>
     <img class="promo" src="assets/promo_bjorn_fit.webp" alt="Foto promocional de Björn Fit" loading="lazy">
-    <p class="small-text">Imagen promocional aportada por Ivan. Fotos de comidas y ejercicios generadas con IA a partir de fotos aportadas por Ivan; la técnica mostrada es orientativa y no sustituye instrucción profesional. Björn Fit PWA v0.6.1 · funciona sin conexión tras la primera carga (el mapa de running necesita conexión para descargar teselas de © OpenStreetMap contributors).</p></div>
+    <p class="small-text">Imagen promocional aportada por Ivan. Fotos de comidas y ejercicios generadas con IA a partir de fotos aportadas por Ivan; la técnica mostrada es orientativa y no sustituye instrucción profesional. Björn Fit PWA v0.6.2 · funciona sin conexión tras la primera carga (el mapa de running necesita conexión para descargar teselas de © OpenStreetMap contributors).</p></div>
   <button class="danger" style="width:100%" onclick="wipeData()">Borrar todos mis datos</button>`;
 }
 function saveProfile(){
@@ -904,7 +1039,7 @@ function onPhoto(input){
 }
 function delPhoto(){ S.photo=null; save(); render(); }
 function exportJSON(){
-  const blob=new Blob([JSON.stringify({app:"BjornFitPWA",version:1,appVersion:"0.6.1",exportedAt:new Date().toISOString(),state:S},null,1)],{type:"application/json"});
+  const blob=new Blob([JSON.stringify({app:"BjornFitPWA",version:1,appVersion:"0.6.2",exportedAt:new Date().toISOString(),state:S},null,1)],{type:"application/json"});
   const a=document.createElement("a"); a.href=URL.createObjectURL(blob);
   a.download="bjornfit-copia-"+todayStr()+".json"; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),4000);
 }
@@ -1032,7 +1167,471 @@ function mercatorXY(lat,lon,zoom){
   const s=Math.sin(clamped*Math.PI/180);
   return {x:(lon+180)/360*size, y:(0.5-Math.log((1+s)/(1-s))/(4*Math.PI))*size};
 }
+/* v0.6.2: detalle de carrera. Puntos [lat,lon,t,alt?,hr?] (alt/hr pueden ser
+   null; los puntos antiguos de 3 elementos siguen valiendo). */
+function pointAlt(p){ return p&&isFinite(p[3])?Number(p[3]):null; }
+function pointHr(p){ return p&&isFinite(p[4])&&p[4]>0?Number(p[4]):null; }
+/* Desnivel con histéresis de 3 m: solo acumula cuando la altitud se aleja
+   >=3 m de la referencia, para no sumar el ruido del GPS. Sin altitud
+   suficiente devuelve null («sin datos de altitud»). */
+function elevationGainLoss(points,hysteresisM=3){
+  const alts=(points||[]).map(pointAlt).filter(a=>a!==null);
+  if(alts.length<2) return null;
+  let gain=0,loss=0,ref=alts[0];
+  for(let i=1;i<alts.length;i++){
+    const diff=alts[i]-ref;
+    if(diff>=hysteresisM){ gain+=diff; ref=alts[i]; }
+    else if(diff<=-hysteresisM){ loss+=-diff; ref=alts[i]; }
+  }
+  return {gainM:Math.round(gain),lossM:Math.round(loss)};
+}
+/* Tiempo en movimiento = duración total menos huecos >60 s entre puntos
+   (pausas estimadas). Sin puntos, en movimiento = total. */
+function movingTimeAndPauses(points,durationSec){
+  const total=Math.max(0,Number(durationSec)||0);
+  const pts=Array.isArray(points)?points:[];
+  if(pts.length<2) return {movingSec:total,pauseCount:0,pauseSec:0,pauses:[]};
+  let pauseSec=0; const pauses=[];
+  for(let i=1;i<pts.length;i++){
+    const gap=(pts[i][2]-pts[i-1][2])/1000;
+    if(gap>60){ pauseSec+=gap; pauses.push({atMs:pts[i-1][2],gapSec:Math.round(gap)}); }
+  }
+  return {movingSec:Math.max(0,total-pauseSec),pauseCount:pauses.length,
+          pauseSec:Math.round(pauseSec),pauses};
+}
+/* Parciales por km interpolando el tiempo al cruzar cada km. Incluye el
+   parcial final incompleto si quedan >=100 m. */
+function kmSplits(points){
+  const pts=Array.isArray(points)?points:[];
+  if(pts.length<2) return [];
+  const splits=[]; let cumM=0,nextKm=1000,lastSplitMs=pts[0][2];
+  for(let i=1;i<pts.length;i++){
+    const segM=haversineM(pts[i-1][0],pts[i-1][1],pts[i][0],pts[i][1]);
+    const segMs=pts[i][2]-pts[i-1][2];
+    while(segM>0&&cumM+segM>=nextKm){
+      const frac=(nextKm-cumM)/segM;
+      const crossMs=pts[i-1][2]+frac*segMs;
+      const splitSec=(crossMs-lastSplitMs)/1000;
+      splits.push({km:nextKm/1000,distanceM:1000,splitSec:Math.round(splitSec),
+        elapsedSec:Math.round((crossMs-pts[0][2])/1000),
+        paceSecPerKm:splitSec>0?splitSec:null,partial:false});
+      lastSplitMs=crossMs; nextKm+=1000;
+    }
+    cumM+=segM;
+  }
+  const restM=cumM-(nextKm-1000);
+  if(restM>=100&&splits.length){
+    const splitSec=(pts[pts.length-1][2]-lastSplitMs)/1000;
+    splits.push({km:Math.round(cumM/10)/100,distanceM:Math.round(restM),
+      splitSec:Math.round(splitSec),
+      elapsedSec:Math.round((pts[pts.length-1][2]-pts[0][2])/1000),
+      paceSecPerKm:splitSec>0&&restM>0?splitSec/(restM/1000):null,partial:true});
+  }
+  return splits;
+}
+function avgSpeedKmh(distanceM,durationSec){
+  return distanceM>0&&durationSec>0?(distanceM/1000)/(durationSec/3600):null;
+}
+function heartRateFromPoints(points){
+  const hrs=(points||[]).map(pointHr).filter(h=>h!==null);
+  if(!hrs.length) return {avgHeartRate:null,maxHeartRate:null};
+  return {avgHeartRate:Math.round(hrs.reduce((a,b)=>a+b,0)/hrs.length),
+          maxHeartRate:Math.max(...hrs)};
+}
 /* RUN-PURE-END */
+/* ================= v0.6.2: calorías gastadas, deduplicación y Strava =================
+   Una misma sesión puede existir en la app (GPS/manual/fuerza), en Salud
+   (reloj) y en Strava (archivo importado): se cuenta UNA vez.
+   Kcal de una sesión única: Salud/reloj > Strava > estimación neta.
+   Estimaciones netas (sobre el basal, que va aparte):
+     running  = 0,95 * peso * km   (sin distancia: 0,14 * peso * minutos)
+     fuerza   = 4,0 * peso * horas (duración real; si falta o es implausible
+                <5 min o >4 h, 45 min)
+     otra     = 4,0 * peso * horas
+   «Calorías gastadas» de hoy:
+     basalSoFar = BMR * minutosTranscurridosDelDía/1440 (cap 1)
+     otraActividad: si hay calorías activas totales de Salud del día:
+       - sessionsKnown (la importación traía las sesiones de ese día, aunque
+         cero): otra = max(0, totalSalud − kcal sesiones externas de Salud)
+       - si no: otra = max(0, totalSalud − kcal de TODAS las sesiones únicas)
+         [anti-duplicado conservador: el total de Salud ya incluye lo que
+          registraste en la app si el reloj lo vio]
+     sin total de Salud pero con pasos:
+       otra = max(0, pasos − distanciaRunningMetros/0,8) * peso * 0,00045
+     sin nada: 0 (la UI indica sin datos de actividad).
+     total = basalSoFar + fuerza + running + otra
+       (otra = sesiones de otra categoría + otraActividad/pasos)
+     día completo estimado = BMR + fuerza + running + otra */
+/* ENERGY-PURE-START: funciones puras (sin DOM) probadas en Node extrayendo este bloque */
+function sessionCategory(type){
+  const t=String(type||"").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"");
+  if(/run|carrera|jog|trote/.test(t)) return "running";
+  if(/strength|fuerza|pesas|weight|muscul|gym|entrenamiento de fuerza/.test(t)) return "strength";
+  return "other";
+}
+function parseSessionStartMs(start,date){
+  if(start===null||start===undefined||start==="") return null;
+  if(typeof start==="number"&&isFinite(start)) return start;
+  const s=String(start).trim();
+  if(/^\d{1,2}:\d{2}(:\d{2})?$/.test(s)&&date){
+    const ms=Date.parse(date+"T"+s.padStart(5,"0")+(s.length===5?":00":""));
+    return isFinite(ms)?ms:null;
+  }
+  const ms=Date.parse(s);
+  return isFinite(ms)?ms:null;
+}
+function isBjornFitHealthId(id){ return String(id||"").startsWith("bjornfit-"); }
+/* Representación común de una sesión para deduplicar y contar kcal.
+   origin: 'app' | 'strava' | 'health'. startMs null si no se conoce la hora
+   (manual sin hora, fuerza antigua sin startedAt, salud sin start). */
+function unifiedAppRun(r){
+  const source=r.source||(r.manual?"manual":"app");
+  return {key:"run:"+r.id,refId:r.id,kind:"run",
+    origin:source==="strava"?"strava":"app",category:"running",
+    date:r.date||String(r.startedAt||"").slice(0,10),
+    startMs:source==="manual"?null:parseSessionStartMs(r.startedAt,null),
+    durationSec:r.durationSec>0?r.durationSec:null,
+    distanceM:r.distanceM>0?r.distanceM:null,
+    kcal:r.caloriesKcal>0?r.caloriesKcal:null,
+    kcalSource:r.caloriesKcal>0?(source==="strava"?"strava":"app"):null,
+    avgHeartRate:r.avgHeartRate||null,maxHeartRate:r.maxHeartRate||null};
+}
+function unifiedStrengthSession(s){
+  return {key:"session:"+s.id,refId:s.id,kind:"strength",origin:"app",
+    category:"strength",date:s.date||String(s.startedAt||"").slice(0,10),
+    startMs:parseSessionStartMs(s.startedAt,null),
+    durationSec:s.durationSec>0?s.durationSec:null,distanceM:null,
+    kcal:s.caloriesKcal>0?s.caloriesKcal:null,
+    kcalSource:s.caloriesKcal>0?"app":null,
+    avgHeartRate:s.avgHeartRate||null,maxHeartRate:s.maxHeartRate||null};
+}
+function unifiedHealthWorkout(w){
+  return {key:"health:"+(w.id||w.date+"|"+w.type+"|"+(w.start||"")),refId:w.id||null,
+    kind:"health",origin:"health",category:sessionCategory(w.type),
+    date:w.date,startMs:parseSessionStartMs(w.start,w.date),
+    durationSec:w.durationMinutes>0?w.durationMinutes*60:null,
+    distanceM:w.distanceKm>0?w.distanceKm*1000:null,
+    kcal:w.activeKcal>0?w.activeKcal:null,
+    kcalSource:w.activeKcal>0?"health":null,
+    avgHeartRate:w.avgHeartRate||null,maxHeartRate:w.maxHeartRate||null};
+}
+function relDiffOk(a,b,maxRel,maxAbs){
+  if(!(a>0)||!(b>0)) return true; /* si falta un dato, no bloquea */
+  const diff=Math.abs(a-b);
+  return diff<=maxAbs||diff/Math.max(a,b)<=maxRel;
+}
+/* ¿Son la misma sesión? Misma categoría y:
+   (a) ambas con hora de inicio: solape >0 o inicios a <=30 min, con
+       distancia compatible (<=20 % o <=0,5 km si ambas) y duración
+       compatible (<=35 % o <=10 min si ambas); un solape >50 % de la más
+       corta empareja aunque difieran más.
+   (b) alguna sin hora (la externa sin hora, o la de la app: manual/fuerza
+       antigua): mismo día y categoría, duración <=20 % o <=5 min si ambas
+       la tienen y, en running, distancia <=20 % o <=0,5 km si ambas.
+   Devuelve puntuación (mayor = mejor) o -1 si no emparejan. */
+function sessionMatchScore(a,b){
+  if(!a||!b||a.category!==b.category) return -1;
+  const durA=a.durationSec||0,durB=b.durationSec||0;
+  if(a.startMs!==null&&a.startMs!==undefined&&b.startMs!==null&&b.startMs!==undefined){
+    const endA=a.startMs+durA*1000,endB=b.startMs+durB*1000;
+    const overlapMs=Math.max(0,Math.min(endA,endB)-Math.max(a.startMs,b.startMs));
+    const startDiffMin=Math.abs(a.startMs-b.startMs)/60000;
+    if(!(overlapMs>0||startDiffMin<=30)) return -1;
+    const shorterSec=Math.min(durA,durB);
+    const bigOverlap=shorterSec>0&&overlapMs/1000>0.5*shorterSec;
+    if(!bigOverlap){
+      if(!relDiffOk(a.distanceM,b.distanceM,0.20,500)) return -1;
+      if(!relDiffOk(durA,durB,0.35,600)) return -1;
+    }
+    let score=100-startDiffMin;
+    if(shorterSec>0) score+=50*(overlapMs/1000/shorterSec);
+    if(a.distanceM>0&&b.distanceM>0)
+      score-=20*Math.abs(a.distanceM-b.distanceM)/Math.max(a.distanceM,b.distanceM);
+    if(durA>0&&durB>0) score-=10*Math.abs(durA-durB)/Math.max(durA,durB);
+    return score;
+  }
+  if(!a.date||a.date!==b.date) return -1;
+  if(durA>0&&durB>0&&!relDiffOk(durA,durB,0.20,300)) return -1;
+  if(a.category==="running"&&!relDiffOk(a.distanceM,b.distanceM,0.20,500)) return -1;
+  let score=40;
+  if(durA>0&&durB>0) score-=10*Math.abs(durA-durB)/Math.max(durA,durB);
+  if(a.distanceM>0&&b.distanceM>0)
+    score-=20*Math.abs(a.distanceM-b.distanceM)/Math.max(a.distanceM,b.distanceM);
+  return score;
+}
+/* Emparejamiento voraz por mejor puntuación, uno a uno. */
+function matchSessions(internalList,externalList){
+  const pairs=[];
+  (internalList||[]).forEach((a,i)=>(externalList||[]).forEach((b,j)=>{
+    const score=sessionMatchScore(a,b);
+    if(score>=0) pairs.push({i,j,score});
+  }));
+  pairs.sort((x,y)=>y.score-x.score);
+  const usedI=new Set(),usedE=new Set(),matches=[];
+  pairs.forEach(p=>{
+    if(usedI.has(p.i)||usedE.has(p.j)) return;
+    usedI.add(p.i); usedE.add(p.j);
+    matches.push({internal:internalList[p.i],external:externalList[p.j],score:p.score});
+  });
+  return {matches,
+    unmatchedInternal:(internalList||[]).filter((_,i)=>!usedI.has(i)),
+    unmatchedExternal:(externalList||[]).filter((_,j)=>!usedE.has(j))};
+}
+function estimateSessionKcal(category,weightKg,durationSec,distanceM){
+  const w=Number(weightKg)||0;
+  if(!(w>0)) return 0;
+  if(category==="running"){
+    if(distanceM>0) return 0.95*w*(distanceM/1000);
+    if(durationSec>0) return 0.14*w*(durationSec/60);
+    return 0;
+  }
+  if(category==="strength"){
+    const plausible=durationSec>=300&&durationSec<=4*3600;
+    return 4.0*w*((plausible?durationSec:45*60)/3600);
+  }
+  return durationSec>0?4.0*w*(durationSec/3600):0;
+}
+/* Sesión única tras deduplicar: kcal Salud > Strava > estimación; el
+   recorrido es el de la app; la FC, la de Salud/Strava si falta en la app. */
+function uniqueSession(internal,external,weightKg){
+  const base=internal||external;
+  const category=base.category;
+  const durationSec=(internal&&internal.durationSec)||(external&&external.durationSec)||null;
+  const distanceM=(internal&&internal.distanceM)||(external&&external.distanceM)||null;
+  let kcal=null,kcalSource=null;
+  if(external&&external.kcal>0){ kcal=external.kcal; kcalSource="health"; }
+  else if(internal&&internal.kcal>0){ kcal=internal.kcal; kcalSource=internal.kcalSource||internal.origin; }
+  else if(external&&external.kcal>0){ kcal=external.kcal; kcalSource=external.origin; }
+  if(kcal===null){ kcal=estimateSessionKcal(category,weightKg,durationSec,distanceM);
+    kcalSource="estimación"; }
+  return {category,date:base.date,internal:internal||null,external:external||null,
+    durationSec,distanceM,kcal,kcalSource,
+    avgHeartRate:(internal&&internal.avgHeartRate)||(external&&external.avgHeartRate)||null,
+    maxHeartRate:(internal&&internal.maxHeartRate)||(external&&external.maxHeartRate)||null};
+}
+function deduplicateDaySessions(internalList,healthWorkouts,weightKg){
+  const external=(healthWorkouts||[])
+    .filter(w=>!isBjornFitHealthId(w.id))
+    .map(unifiedHealthWorkout);
+  const {matches,unmatchedInternal,unmatchedExternal}=matchSessions(internalList,external);
+  const uniques=[];
+  matches.forEach(m=>uniques.push(uniqueSession(m.internal,m.external,weightKg)));
+  unmatchedInternal.forEach(s=>uniques.push(uniqueSession(s,null,weightKg)));
+  unmatchedExternal.forEach(s=>uniques.push(uniqueSession(null,s,weightKg)));
+  return {uniques,matches,external};
+}
+/* input: {bmr,weightKg,date,minutesElapsed,runs,sessions,healthWorkouts,
+   healthDay} — runs/sessions/healthWorkouts pueden traer más días; se
+   filtran por date (una sesión emparejada cuenta si alguna de sus dos
+   copias es de ese día). */
+function computeBurnedCalories(input){
+  const bmr=Number(input.bmr)||0, weightKg=Number(input.weightKg)||0;
+  const date=input.date;
+  const minutesElapsed=Math.max(0,Math.min(1440,Number(input.minutesElapsed)||0));
+  const basalSoFar=bmr*Math.min(1,minutesElapsed/1440);
+  const internal=[...(input.runs||[]).map(unifiedAppRun),
+                  ...(input.sessions||[]).map(unifiedStrengthSession)];
+  const healthOfDay=(input.healthWorkouts||[]).filter(w=>w.date===date);
+  const {uniques}=deduplicateDaySessions(
+    internal.filter(s=>s.date===date),healthOfDay,weightKg);
+  /* sesiones de la app de hoy emparejadas con salud de hoy ya están dentro;
+     las externas de hoy sin pareja también */
+  let strengthKcal=0,runningKcal=0,otherSessionKcal=0,runningDistanceM=0;
+  uniques.forEach(u=>{
+    if(u.category==="strength") strengthKcal+=u.kcal;
+    else if(u.category==="running"){ runningKcal+=u.kcal; runningDistanceM+=u.distanceM||0; }
+    else otherSessionKcal+=u.kcal;
+  });
+  const day=input.healthDay||null;
+  const healthActiveKcal=day&&day.activeKcal!==null&&day.activeKcal!==undefined&&day.activeKcal>=0
+    ?Number(day.activeKcal):null;
+  const steps=day&&day.steps!==null&&day.steps!==undefined?Number(day.steps):null;
+  let otherActivityKcal=0,otherSource="sin-datos";
+  if(healthActiveKcal!==null){
+    if(day.sessionsKnown){
+      const externalHealthKcal=uniques
+        .filter(u=>u.external)
+        .reduce((a,u)=>a+(u.external.kcal>0?u.external.kcal:u.kcal),0);
+      otherActivityKcal=Math.max(0,healthActiveKcal-externalHealthKcal);
+      otherSource="salud-sessionsKnown";
+    }else{
+      const allSessionsKcal=strengthKcal+runningKcal+otherSessionKcal;
+      otherActivityKcal=Math.max(0,healthActiveKcal-allSessionsKcal);
+      otherSource="salud";
+    }
+  }else if(steps!==null&&steps>0){
+    otherActivityKcal=Math.max(0,steps-runningDistanceM/0.8)*weightKg*0.00045;
+    otherSource="pasos";
+  }
+  const otherKcal=otherSessionKcal+otherActivityKcal;
+  const hasActivityData=healthActiveKcal!==null||(steps!==null&&steps>0)||uniques.length>0;
+  return {basalSoFar,strengthKcal,runningKcal,otherSessionKcal,otherActivityKcal,
+    otherKcal,otherSource,hasActivityData,uniques,runningDistanceM,
+    total:basalSoFar+strengthKcal+runningKcal+otherKcal,
+    fullDayEstimate:bmr+strengthKcal+runningKcal+otherKcal};
+}
+/* --- Strava por archivo (GPX/TCX), sin credenciales ni API --- */
+function stableHash(str){
+  let h1=0x811c9dc5,h2=0x01000193;
+  for(let i=0;i<str.length;i++){
+    h1=Math.imul(h1^str.charCodeAt(i),0x01000193)>>>0;
+    h2=Math.imul(h2+str.charCodeAt(i)*(i+1),0x85ebca6b)>>>0;
+  }
+  return h1.toString(16).padStart(8,"0")+h2.toString(16).padStart(8,"0");
+}
+function xmlTagText(block,tag){
+  const m=String(block).match(new RegExp("<(?:[A-Za-z0-9_]+:)?"+tag+"[^>]*>([^<]*)</(?:[A-Za-z0-9_]+:)?"+tag+">","i"));
+  return m?m[1].trim():null;
+}
+function xmlAttr(tagText,attr){
+  const m=String(tagText).match(new RegExp(attr+"\\s*=\\s*\"([^\"]*)\"","i"))||
+          String(tagText).match(new RegExp(attr+"\\s*=\\s*'([^']*)'","i"));
+  return m?m[1]:null;
+}
+function stravaRunFromParsed(parsed){
+  const points=parsed.points||[];
+  const hr=heartRateFromPoints(points);
+  const elev=elevationGainLoss(points);
+  const distanceM=parsed.distanceM>0?Math.round(parsed.distanceM):Math.round(routeDistanceM(points));
+  let durationSec=parsed.durationSec>0?Math.round(parsed.durationSec):0;
+  if(!durationSec&&points.length>1)
+    durationSec=Math.round((points[points.length-1][2]-points[0][2])/1000);
+  const startedAt=parsed.startedAt||(points.length?new Date(points[0][2]).toISOString():null);
+  if(!startedAt||!(durationSec>0)&&!(distanceM>0)) return null;
+  const externalId="strava-"+stableHash(startedAt+"|"+distanceM+"|"+durationSec);
+  return {title:parsed.title||"",sport:parsed.sport||"running",
+    category:sessionCategory(parsed.sport||"running"),
+    startedAt,date:startedAt.slice(0,10),durationSec,distanceM,
+    paceSecPerKm:paceSecPerKm(distanceM,durationSec),points,
+    manual:false,source:"strava",externalId,
+    elevationGainM:elev?elev.gainM:null,elevationLossM:elev?elev.lossM:null,
+    avgHeartRate:parsed.avgHeartRate||hr.avgHeartRate,
+    maxHeartRate:parsed.maxHeartRate||hr.maxHeartRate,
+    caloriesKcal:parsed.caloriesKcal>0?Math.round(parsed.caloriesKcal):null};
+}
+function parseGpx(text){
+  const trk=String(text).match(/<trk[\s\S]*?<\/trk>/i);
+  const scope=trk?trk[0]:String(text);
+  const title=xmlTagText(scope,"name")||xmlTagText(text,"name")||"";
+  const sport=xmlTagText(scope,"type")||"running";
+  const points=[];
+  const re=/<trkpt\b([^>]*)>([\s\S]*?)<\/trkpt>/gi;
+  let m;
+  while((m=re.exec(scope))!==null){
+    const lat=parseFloat(xmlAttr(m[1],"lat")),lon=parseFloat(xmlAttr(m[1],"lon"));
+    if(!isFinite(lat)||!isFinite(lon)) continue;
+    const ele=parseFloat(xmlTagText(m[2],"ele"));
+    const timeMs=Date.parse(xmlTagText(m[2],"time")||"");
+    const hrRaw=xmlTagText(m[2],"hr")||xmlTagText(m[2],"HeartRateBpm");
+    const hr=parseFloat(hrRaw);
+    points.push([lat,lon,isFinite(timeMs)?timeMs:(points.length?points[points.length-1][2]:0),
+      isFinite(ele)?ele:null,isFinite(hr)&&hr>0?Math.round(hr):null]);
+  }
+  if(!points.length) throw new Error("GPX sin puntos de recorrido");
+  const cal=parseFloat(xmlTagText(scope,"calories"));
+  return stravaRunFromParsed({title,sport,points,
+    caloriesKcal:isFinite(cal)&&cal>0?cal:null});
+}
+function parseTcx(text){
+  const activity=String(text).match(/<Activity\b([^>]*)>/i);
+  const sport=activity?(xmlAttr(activity[1],"Sport")||"running"):"running";
+  const idText=xmlTagText(text,"Id");
+  const title=xmlTagText(text,"Name")||"";
+  const points=[]; let lapDuration=0,lapDistance=0,lapCalories=0,maxDist=0;
+  const lapRe=/<Lap\b[^>]*>([\s\S]*?)(?=<Lap\b|<\/Activity>)/gi;
+  let lm; const lapScope=[];
+  while((lm=lapRe.exec(text))!==null) lapScope.push(lm[1]);
+  (lapScope.length?lapScope:[String(text)]).forEach(lap=>{
+    lapDuration+=parseFloat(xmlTagText(lap,"TotalTimeSeconds"))||0;
+    lapDistance+=parseFloat(xmlTagText(lap,"DistanceMeters"))||0;
+    lapCalories+=parseFloat(xmlTagText(lap,"Calories"))||0;
+  });
+  const re=/<Trackpoint>([\s\S]*?)<\/Trackpoint>/gi;
+  let m;
+  while((m=re.exec(text))!==null){
+    const b=m[1];
+    const lat=parseFloat(xmlTagText(b,"LatitudeDegrees"));
+    const lon=parseFloat(xmlTagText(b,"LongitudeDegrees"));
+    const timeMs=Date.parse(xmlTagText(b,"Time")||"");
+    const alt=parseFloat(xmlTagText(b,"AltitudeMeters"));
+    const dist=parseFloat(xmlTagText(b,"DistanceMeters"));
+    if(isFinite(dist)) maxDist=Math.max(maxDist,dist);
+    let hr=null;
+    const hrBlock=b.match(/<HeartRateBpm[^>]*>([\s\S]*?)<\/HeartRateBpm>/i);
+    if(hrBlock){ const v=parseFloat(xmlTagText(hrBlock[1],"Value")); if(isFinite(v)&&v>0) hr=Math.round(v); }
+    if(isFinite(lat)&&isFinite(lon))
+      points.push([lat,lon,isFinite(timeMs)?timeMs:(points.length?points[points.length-1][2]:0),
+        isFinite(alt)?alt:null,hr]);
+  }
+  const startedAt=idText&&isFinite(Date.parse(idText))?new Date(idText).toISOString()
+    :(points.length?new Date(points[0][2]).toISOString():null);
+  if(!startedAt) throw new Error("TCX sin fecha de inicio");
+  return stravaRunFromParsed({title,sport,points,startedAt,
+    durationSec:lapDuration>0?lapDuration:null,
+    distanceM:lapDistance>0?lapDistance:(maxDist>0?maxDist:null),
+    caloriesKcal:lapCalories>0?lapCalories:null});
+}
+function parseStravaFile(text,filename){
+  const t=String(text||"").trim();
+  if(!t) throw new Error("Archivo vacío");
+  if(/\.fit$/i.test(filename||"")||t.slice(0,1)==="\x0e"||t.includes(".FIT"))
+    throw new Error("FIT no soportado: exporta la actividad como GPX o TCX");
+  if(/<TrainingCenterDatabase|<Activity\b/i.test(t)) return parseTcx(t);
+  if(/<gpx|<trkpt/i.test(t)) return parseGpx(t);
+  throw new Error("Formato no reconocido: usa un GPX o TCX exportado de Strava");
+}
+/* Importar una carrera de Strava sin duplicar: misma importación repetida
+   (externalId) se omite; si empareja con una existente, la enriquece con lo
+   que le falte (recorrido, desnivel, FC, kcal) sin pisar datos mejores.
+   Devuelve {action:'added'|'enriched'|'duplicate',run,enrichedFields} y
+   muta el array runs recibido (la UI pasa S.runs). */
+function importStravaRun(runs,parsed,makeId){
+  if(!parsed) return {action:"duplicate",run:null,enrichedFields:[]};
+  const sameImport=(runs||[]).find(r=>r.externalId&&r.externalId===parsed.externalId);
+  if(sameImport) return {action:"duplicate",run:sameImport,enrichedFields:[]};
+  const candidate={key:"strava-import",refId:null,kind:"run",origin:"strava",
+    category:parsed.category||"running",date:parsed.date,
+    startMs:parseSessionStartMs(parsed.startedAt,null),
+    durationSec:parsed.durationSec||null,distanceM:parsed.distanceM||null,
+    kcal:parsed.caloriesKcal||null,kcalSource:"strava",
+    avgHeartRate:parsed.avgHeartRate||null,maxHeartRate:parsed.maxHeartRate||null};
+  const internal=(runs||[]).map(unifiedAppRun);
+  const {matches}=matchSessions(internal,[candidate]);
+  if(matches.length){
+    const run=(runs||[]).find(r=>r.id===matches[0].internal.refId);
+    const enrichedFields=[];
+    const fill=(field,value,label)=>{
+      if((run[field]===null||run[field]===undefined||run[field]==="")&&
+         value!==null&&value!==undefined&&value!==""){
+        run[field]=value; enrichedFields.push(label);
+      }
+    };
+    if((!run.points||run.points.length<2)&&parsed.points&&parsed.points.length>=2){
+      run.points=parsed.points; enrichedFields.push("recorrido");
+    }
+    fill("elevationGainM",parsed.elevationGainM,"desnivel");
+    fill("elevationLossM",parsed.elevationLossM,"desnivel");
+    fill("avgHeartRate",parsed.avgHeartRate,"FC media");
+    fill("maxHeartRate",parsed.maxHeartRate,"FC máxima");
+    fill("caloriesKcal",parsed.caloriesKcal,"calorías");
+    fill("externalId",parsed.externalId,"identificador Strava");
+    if(!run.title&&parsed.title) run.title=parsed.title;
+    return {action:enrichedFields.length?"enriched":"duplicate",run,
+      enrichedFields:[...new Set(enrichedFields)]};
+  }
+  const run={id:makeId?makeId():"run-"+stableHash(parsed.externalId),
+    title:parsed.title||"",startedAt:parsed.startedAt,date:parsed.date,
+    weekday:null,durationSec:parsed.durationSec,distanceM:parsed.distanceM,
+    paceSecPerKm:parsed.paceSecPerKm,points:parsed.points||[],manual:false,
+    planId:null,targetKm:null,targetMin:null,source:"strava",
+    externalId:parsed.externalId,elevationGainM:parsed.elevationGainM,
+    elevationLossM:parsed.elevationLossM,avgHeartRate:parsed.avgHeartRate,
+    maxHeartRate:parsed.maxHeartRate,caloriesKcal:parsed.caloriesKcal};
+  runs.unshift(run);
+  return {action:"added",run,enrichedFields:[]};
+}
+/* ENERGY-PURE-END */
+
 
 const RUN_WEEKDAYS=["lunes","martes","miércoles","jueves","viernes","sábado","domingo"];
 const RUN_DRAFT_KEY="bjornfit-run-draft-v1";
@@ -1044,6 +1643,36 @@ function normalizeRunningState(){ /* migración suave de estados/copias antiguos
   if(!Array.isArray(S.runs)) S.runs=[];
   S.runPlans=S.runPlans.filter(p=>p&&p.weekday>=1&&p.weekday<=7);
   S.runs=S.runs.filter(r=>r&&r.startedAt);
+  /* v0.6.2: campos nuevos con defaults (copias antiguas restauran igual) */
+  S.runs.forEach(r=>{
+    if(!Array.isArray(r.points)) r.points=[];
+    r.points=r.points.filter(pt=>Array.isArray(pt)&&isFinite(pt[0])&&isFinite(pt[1]))
+      .map(pt=>[pt[0],pt[1],pt[2]||0,isFinite(pt[3])?pt[3]:null,
+                isFinite(pt[4])&&pt[4]>0?pt[4]:null]);
+    if(!r.source) r.source=r.manual?"manual":"app";
+    if(r.manual===undefined) r.manual=r.source==="manual";
+    if(!("externalId" in r)) r.externalId=null;
+    if(!("title" in r)) r.title="";
+    const elev=elevationGainLoss(r.points);
+    if(r.elevationGainM===undefined||r.elevationGainM===null)
+      r.elevationGainM=elev?elev.gainM:null;
+    if(r.elevationLossM===undefined||r.elevationLossM===null)
+      r.elevationLossM=elev?elev.lossM:null;
+    const hr=heartRateFromPoints(r.points);
+    if(!r.avgHeartRate) r.avgHeartRate=hr.avgHeartRate;
+    if(!r.maxHeartRate) r.maxHeartRate=hr.maxHeartRate;
+    if(!("caloriesKcal" in r)) r.caloriesKcal=null;
+    if(!r.date) r.date=String(r.startedAt).slice(0,10);
+    if(!r.weekday) r.weekday=runWeekdayMon1(r.date);
+  });
+  if(!Array.isArray(S.sessions)) S.sessions=[];
+  S.sessions.forEach(sess=>{
+    if(!("startedAt" in sess)) sess.startedAt=null;
+    if(!("durationSec" in sess)) sess.durationSec=null;
+    if(!("avgHeartRate" in sess)) sess.avgHeartRate=null;
+    if(!("maxHeartRate" in sess)) sess.maxHeartRate=null;
+    if(!("caloriesKcal" in sess)) sess.caloriesKcal=null;
+  });
 }
 function planTargetLabel(p){
   const parts=[];
@@ -1078,7 +1707,10 @@ function viewRunningSection(){
       <button class="small" onclick="showRunIntro('')">▶ Salir a correr ahora</button>
       <button class="secondary small" onclick="showRunPlanForm('')">Añadir sesión de running</button>
       <button class="secondary small" onclick="showManualRunForm('')">Registro manual</button>
+      <label class="secondary" style="margin:0;background:var(--card2);border:1px solid var(--border);border-radius:10px;padding:7px 11px;color:var(--text);font-weight:600;cursor:pointer;font-size:14px">
+        🟠 Importar desde Strava<input type="file" accept=".gpx,.tcx,application/gpx+xml,text/xml,application/xml" hidden onchange="importStravaFile(this)"></label>
     </div>
+    <p class="small-text">En Strava web: actividad → … → Exportar GPX/TCX (FIT no se acepta). Si ya existe, se enriquece sin duplicar.</p>
     <p class="small-text">📱 En iPhone mantén Björn Fit abierta en pantalla durante la grabación: si bloqueas el móvil o cambias de app, iOS puede pausar el GPS (limitación de las PWA).</p>
     <h3 style="margin-top:14px">Tu semana: gym + running</h3>`;
   for(let i=0;i<7;i++){
@@ -1193,13 +1825,15 @@ function releaseRunWakeLock(){
 function onRunPosition(pos){
   if(!runRec||runRec.paused) return;
   const cand={lat:pos.coords.latitude,lon:pos.coords.longitude,
-    t:pos.timestamp||Date.now(),accuracy:pos.coords.accuracy};
+    t:pos.timestamp||Date.now(),accuracy:pos.coords.accuracy,
+    /* altitud si iOS la entrega (no siempre en PWA): null si no viene */
+    alt:isFinite(pos.coords.altitude)?Math.round(pos.coords.altitude*10)/10:null};
   runRec.accuracy=isFinite(cand.accuracy)?cand.accuracy:null;
   runRec.gpsSpeed=isFinite(pos.coords.speed)?pos.coords.speed:null;
   const prev=runRec.points[runRec.points.length-1]||null;
   const verdict=acceptRunPoint(prev,cand,{isFirst:runRec.points.length===0,needAnchor:runRec.needAnchor});
   if(verdict.accept){
-    runRec.points.push([cand.lat,cand.lon,cand.t]);
+    runRec.points.push([cand.lat,cand.lon,cand.t,cand.alt,null]);
     runRec.distanceM+=verdict.distM;
     runRec.needAnchor=false; runRec.lastFixAt=Date.now();
     runRec.statusMsg="GPS activo"+(runRec.accuracy!==null?" · precisión ±"+fmt(runRec.accuracy)+" m":"");
@@ -1298,11 +1932,14 @@ function finishRun(){
   const durationSec=Math.round(runElapsedSec());
   if(runRec.distanceM<10&&!confirm("El recorrido grabado es muy corto o no tiene señal GPS ("+formatKm(runRec.distanceM)+"). ¿Guardar igualmente como carrera sin recorrido útil? Pulsa Cancelar para seguir grabando."))
     return;
-  const run={id:runRec.id,startedAt:runRec.startedAt,date:runRec.date,weekday:runRec.weekday,
+  const elev=elevationGainLoss(runRec.points);
+  const run={id:runRec.id,title:"",startedAt:runRec.startedAt,date:runRec.date,weekday:runRec.weekday,
     durationSec,distanceM:Math.round(runRec.distanceM),
     paceSecPerKm:paceSecPerKm(runRec.distanceM,durationSec),
-    points:runRec.points.slice(),manual:false,planId:runRec.planId,
-    targetKm:runRec.targetKm,targetMin:runRec.targetMin};
+    points:runRec.points.slice(),manual:false,source:"app",externalId:null,
+    elevationGainM:elev?elev.gainM:null,elevationLossM:elev?elev.lossM:null,
+    avgHeartRate:null,maxHeartRate:null,caloriesKcal:null,
+    planId:runRec.planId,targetKm:runRec.targetKm,targetMin:runRec.targetMin};
   stopRunWatch(); stopRunTimer(); releaseRunWakeLock(); runRec=null; clearRunDraft();
   S.runs.unshift(run); save(); tab="progreso"; render();
   toast("Carrera guardada 🏃 "+formatKm(run.distanceM));
@@ -1381,13 +2018,48 @@ function saveManualRun(planId){
   if(durationSec<=0){ toast("Introduce el tiempo de la carrera"); return; }
   const p=planId?S.runPlans.find(x=>x.id===planId):null;
   const distanceM=Math.round(km*1000);
-  S.runs.unshift({id:uid(),startedAt:new Date(date+"T12:00:00").toISOString(),date,
+  S.runs.unshift({id:uid(),title:"",startedAt:new Date(date+"T12:00:00").toISOString(),date,
     weekday:runWeekdayMon1(date),durationSec,distanceM,
     paceSecPerKm:paceSecPerKm(distanceM,durationSec),points:[],manual:true,
+    source:"manual",externalId:null,elevationGainM:null,elevationLossM:null,
+    avgHeartRate:null,maxHeartRate:null,caloriesKcal:null,
     planId:p?p.id:null,targetKm:p?p.targetKm:null,targetMin:p?p.targetMin:null});
   save(); closeSheet(); tab="progreso"; render(); toast("Carrera registrada 🏃 "+formatKm(distanceM));
 }
 /* --- Progreso: historial y detalle --- */
+/* v0.6.2: importar desde Strava por archivo GPX/TCX (sin credenciales).
+   La API automática de Strava requiere registrar una app de desarrollador
+   en Strava (pendiente de Ivan); por archivo funciona ya y sin cuentas. */
+function stravaImportHtml(inputId){
+  return `<div class="card"><h3>🟠 Importar desde Strava</h3>
+    <p class="small-text">Sin conectar cuentas: en <b>Strava web</b> abre la actividad → <b>…</b> → <b>Exportar GPX</b> (o TCX) y elige aquí ese archivo. Trae recorrido, altitud, FC y calorías si vienen en el archivo, y si la carrera ya existe en la app no se duplica: se enriquece con lo que le falte. Los archivos <b>FIT no se aceptan</b>: exporta GPX/TCX. La sincronización automática por API requiere registrar una app de desarrollador en Strava, pendiente de Ivan.</p>
+    <label style="margin:0;display:inline-block;background:var(--accent);border-radius:12px;padding:11px 16px;color:#fff;font-weight:600;cursor:pointer">
+      Importar GPX/TCX de Strava<input id="${inputId}" type="file" accept=".gpx,.tcx,application/gpx+xml,text/xml,application/xml" hidden onchange="importStravaFile(this)"></label>
+  </div>`;
+}
+function importStravaFile(input){
+  const file=input.files&&input.files[0]; if(!file) return;
+  file.text().then(t=>{
+    try{
+      const parsed=parseStravaFile(t,file.name);
+      if(!parsed) throw new Error("sin datos");
+      const res=importStravaRun(S.runs,parsed,uid);
+      normalizeRunningState();
+      save(); render();
+      if(res.action==="added")
+        toast("Carrera de Strava importada 🏃 "+formatKm(res.run.distanceM));
+      else if(res.action==="enriched")
+        toast("Ya existía: enriquecida con "+res.enrichedFields.join(", ")+" (sin duplicar)");
+      else
+        toast("Esa actividad ya estaba importada: omitida sin duplicar");
+      if(res.run) showRunDetail(res.run.id);
+    }catch(e){
+      toast(/FIT/.test(e.message)?"FIT no soportado: en Strava web exporta la actividad como GPX o TCX"
+        :"Ese archivo no parece un GPX/TCX de Strava");
+    }
+    input.value="";
+  });
+}
 function viewRunProgress(){
   const t=weeklyRunTotals(S.runs,todayStr());
   const runs=[...S.runs].sort((a,b)=>String(b.startedAt).localeCompare(String(a.startedAt)));
@@ -1400,31 +2072,77 @@ function viewRunProgress(){
       <button class="secondary small" onclick="showManualRunForm('')">Registro manual</button></div></div>
   <h2>Historial de carreras</h2>`;
   if(!runs.length) return h+'<div class="card">Aún no hay carreras. Planifica una en Entreno o sal a correr ahora.</div>';
-  h+=runs.slice(0,50).map(r=>`<div class="card" style="padding:10px 14px"><div class="row">
-    <div class="grow"><h3>${formatKm(r.distanceM)} <span class="small-text">· ${formatDuration(r.durationSec)} · ${formatPace(r.paceSecPerKm)}</span></h3>
-    <div class="small-text" style="text-transform:capitalize">${dayLabel(r.date||String(r.startedAt).slice(0,10))} · ${r.manual?"✍️ manual":"📍 GPS"}${r.targetKm?" · objetivo "+fmt(r.targetKm,r.targetKm%1?1:0)+" km":""}</div></div>
-    <button class="secondary small" onclick="showRunDetail('${r.id}')">Ver</button>
-    <button class="secondary small" onclick="delRun('${r.id}')">Borrar</button></div></div>`).join("");
+  h+=runs.slice(0,50).map(r=>`<div class="card" style="padding:10px 14px;cursor:pointer" onclick="showRunDetail('${r.id}')"><div class="row">
+    <div class="grow"><h3>${r.title?esc(r.title)+" · ":""}${formatKm(r.distanceM)} <span class="small-text">· ${formatDuration(r.durationSec)} · ${formatPace(r.paceSecPerKm)}</span></h3>
+    <div class="small-text" style="text-transform:capitalize">${dayLabel(r.date||String(r.startedAt).slice(0,10))} · ${r.source==="strava"?"🟠 Strava":r.manual?"✍️ manual":"📍 GPS"}${r.targetKm?" · objetivo "+fmt(r.targetKm,r.targetKm%1?1:0)+" km":""}</div></div>
+    <button class="secondary small" onclick="event.stopPropagation();showRunDetail('${r.id}')">Ver</button>
+    <button class="secondary small" onclick="event.stopPropagation();delRun('${r.id}')">Borrar</button></div></div>`).join("");
   if(runs.length>50) h+=`<p class="small-text">Mostrando las 50 carreras más recientes de ${runs.length}.</p>`;
   return h;
+}
+/* v0.6.2: origen de una carrera para mostrar */
+function runSourceLabel(r){
+  if(r.source==="strava") return "Strava (archivo importado)";
+  if(r.source==="manual"||r.manual) return "manual";
+  return "app (GPS)";
+}
+/* Sesión de Salud emparejada con esta carrera (para FC/kcal del detalle) */
+function matchedHealthForRun(r){
+  normalizeHealthState();
+  const external=S.health.workouts.filter(w=>!isBjornFitHealthId(w.id))
+    .map(unifiedHealthWorkout);
+  const {matches}=matchSessions([unifiedAppRun(r)],external);
+  return matches.length?matches[0].external:null;
 }
 function showRunDetail(id){
   const r=S.runs.find(x=>x.id===id); if(!r) return;
   runDetailId=id;
-  const when=new Date(r.startedAt).toLocaleString("es-ES",{weekday:"long",day:"numeric",month:"numeric",hour:"2-digit",minute:"2-digit"});
-  openSheet(`<h2>🏃 Carrera de ${formatKm(r.distanceM)}</h2>
-    <p class="sub" style="text-transform:capitalize">${esc(when)} · ${r.manual?"registro manual":"grabada con GPS"}</p>
-    ${r.points&&r.points.length?`<div class="map-wrap"><canvas id="run-detail-map" class="run-map" aria-label="Mapa del recorrido de la carrera"></canvas>
+  const when=new Date(r.startedAt).toLocaleString("es-ES",{weekday:"long",day:"numeric",month:"numeric",year:"numeric",hour:"2-digit",minute:"2-digit"});
+  const points=r.points||[];
+  const move=movingTimeAndPauses(points,r.durationSec);
+  const splits=kmSplits(points);
+  const elev=(r.elevationGainM!==null&&r.elevationGainM!==undefined)
+    ?{gainM:r.elevationGainM,lossM:r.elevationLossM||0}:elevationGainLoss(points);
+  const health=matchedHealthForRun(r);
+  const avgHr=r.avgHeartRate||(health&&health.avgHeartRate)||null;
+  const maxHr=r.maxHeartRate||(health&&health.maxHeartRate)||null;
+  let kcal=null,kcalNote="";
+  if(health&&health.kcal>0){ kcal=health.kcal; kcalNote=" (Salud/reloj)"; }
+  else if(r.caloriesKcal>0){ kcal=r.caloriesKcal; kcalNote=r.source==="strava"?" (Strava)":""; }
+  else{ kcal=estimateSessionKcal("running",S.profile.weight,r.durationSec,r.distanceM);
+        kcalNote=" (estimación)"; }
+  const speed=avgSpeedKmh(r.distanceM,move.movingSec||r.durationSec);
+  const stat=(label,val)=>`<div class="run-stat"><div class="small-text">${label}</div><div class="val">${val}</div></div>`;
+  openSheet(`<h2>🏃 ${r.title?esc(r.title):"Carrera de "+formatKm(r.distanceM)}</h2>
+    <p class="sub" style="text-transform:capitalize">${esc(when)} · origen: ${esc(runSourceLabel(r))}</p>
+    ${points.length?`<div class="map-wrap"><canvas id="run-detail-map" class="run-map" aria-label="Mapa del recorrido de la carrera"></canvas>
       <div class="map-attr">© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a></div></div>`
-      :'<div class="info">Sin recorrido GPS (registro manual).</div>'}
+      :'<div class="info">Sin recorrido GPS'+(r.manual?" (registro manual)":"")+'.</div>'}
     <div class="run-stats">
-      <div class="run-stat"><div class="small-text">Distancia</div><div class="val">${formatKm(r.distanceM)}</div></div>
-      <div class="run-stat"><div class="small-text">Tiempo</div><div class="val">${formatDuration(r.durationSec)}</div></div>
-      <div class="run-stat"><div class="small-text">Ritmo medio</div><div class="val">${formatPace(r.paceSecPerKm)}</div></div>
-      <div class="run-stat"><div class="small-text">Puntos GPS</div><div class="val">${r.points?r.points.length:0}</div></div>
+      ${stat("Distancia",formatKm(r.distanceM))}
+      ${stat("Tiempo total",formatDuration(r.durationSec))}
+      ${stat("Tiempo en movimiento",formatDuration(move.movingSec))}
+      ${stat("Velocidad media",speed?fmt(speed,1)+" km/h":"—")}
+      ${stat("Ritmo medio",formatPace(paceSecPerKm(r.distanceM,move.movingSec||r.durationSec)))}
+      ${stat("Calorías",fmt(kcal)+" kcal")}
     </div>
+    <div class="row" style="justify-content:space-between;margin:4px 0"><span>Desnivel</span>
+      <b>${elev?"+"+fmt(elev.gainM)+" m / −"+fmt(elev.lossM)+" m":"sin datos de altitud"}</b></div>
+    ${!elev&&r.source==="app"?'<p class="small-text">iOS no siempre entrega la altitud al GPS de una PWA; si la da, el desnivel aparecerá aquí.</p>':""}
+    <div class="row" style="justify-content:space-between;margin:4px 0"><span>Frecuencia cardíaca</span>
+      <b>${avgHr||maxHr?(avgHr?"media "+fmt(avgHr)+" ppm":"")+(avgHr&&maxHr?" · ":"")+(maxHr?"máxima "+fmt(maxHr)+" ppm":""):"sin datos"}</b></div>
+    <div class="row" style="justify-content:space-between;margin:4px 0"><span>Pausas estimadas</span>
+      <b>${move.pauseCount?move.pauseCount+" ("+formatDuration(move.pauseSec)+" en total)":"ninguna"}</b></div>
+    <div class="row" style="justify-content:space-between;margin:4px 0"><span>Calorías</span>
+      <b>${fmt(kcal)} kcal${kcalNote}</b></div>
+    ${splits.length?`<h3 style="margin-top:16px">Parciales por km</h3>
+      <table class="splits"><thead><tr><th>Km</th><th>Parcial</th><th>Ritmo</th><th>Acumulado</th></tr></thead>
+      <tbody>${splits.map(sp=>`<tr><td>${sp.partial?fmt(sp.km,2)+" (final)":sp.km}</td>
+        <td>${formatDuration(sp.splitSec)}</td><td>${formatPace(sp.paceSecPerKm)}</td>
+        <td>${formatDuration(sp.elapsedSec)}</td></tr>`).join("")}</tbody></table>`
+      :points.length?'<p class="small-text">Recorrido demasiado corto para parciales por km.</p>':""}
     ${r.targetKm||r.targetMin?`<p class="small-text">${esc(planTargetLabel(r))}.</p>`:""}
-    <button class="secondary" style="width:100%" onclick="closeSheet()">Cerrar</button>
+    <button class="secondary" style="width:100%;margin-top:14px" onclick="closeSheet()">Cerrar</button>
     <button class="danger" style="width:100%;margin-top:10px" onclick="delRun('${r.id}')">Borrar carrera</button>`);
   requestAnimationFrame(()=>drawRunDetailMap());
 }
@@ -1555,7 +2273,9 @@ const HEALTH_WORKOUT_ALIASES={
   start:["start","inicio","startTime","horaInicio"],
   durationMinutes:["durationMinutes","duracionMinutos","duration","duracion","minutos"],
   distanceKm:["distanceKm","distanciaKm","distance","distancia"],
-  activeKcal:["activeKcal","caloriasActivas","activeCalories","kcal","calorias"]
+  activeKcal:["activeKcal","caloriasActivas","activeCalories","kcal","calorias"],
+  avgHeartRate:["avgHeartRate","fcMedia","averageHeartRate","heartRateAvg","fcPromedio"],
+  maxHeartRate:["maxHeartRate","fcMaxima","maximumHeartRate","heartRateMax","fcMax"]
 };
 function healthNum(v){
   if(v===null||v===undefined||v==="") return null;
@@ -1593,6 +2313,9 @@ function normalizeHealthDay(raw,source){
     restingHeartRate:healthNum(healthPick(raw,HEALTH_DAY_ALIASES.restingHeartRate)),
     activeKcal:healthNum(healthPick(raw,HEALTH_DAY_ALIASES.activeKcal)),
     weightKg:healthNum(healthPick(raw,HEALTH_DAY_ALIASES.weightKg)),
+    /* v0.6.2: true si la importación traía las sesiones de ese día (aunque
+       cero): permite restar solo las sesiones externas del total activo. */
+    sessionsKnown:raw.sessionsKnown===true,
     source:source||"Apple Salud",updatedAt:new Date().toISOString()};
   if(day.steps!==null) day.steps=Math.round(day.steps);
   if(day.sleepMinutes!==null) day.sleepMinutes=Math.round(day.sleepMinutes);
@@ -1611,11 +2334,13 @@ function normalizeHealthWorkout(raw,source){
     durationMinutes:healthNum(healthPick(raw,HEALTH_WORKOUT_ALIASES.durationMinutes))||0,
     distanceKm:healthNum(healthPick(raw,HEALTH_WORKOUT_ALIASES.distanceKm)),
     activeKcal:healthNum(healthPick(raw,HEALTH_WORKOUT_ALIASES.activeKcal)),
+    avgHeartRate:healthNum(healthPick(raw,HEALTH_WORKOUT_ALIASES.avgHeartRate)),
+    maxHeartRate:healthNum(healthPick(raw,HEALTH_WORKOUT_ALIASES.maxHeartRate)),
     source:source||"Apple Salud"};
 }
 function parseHealthCsv(text,source){
   const lines=text.split(/\r?\n/).filter(l=>l.trim());
-  if(lines.length<2) return {days:[],workouts:[]};
+  if(lines.length<2) return {days:[],workouts:[],hasWorkoutsKey:false};
   const delim=lines[0].includes(";")?";":",";
   const headers=lines[0].split(delim).map(h=>h.trim().replace(/^"|"$/g,""));
   const days=[],workouts=[];
@@ -1625,7 +2350,7 @@ function parseHealthCsv(text,source){
     const day=normalizeHealthDay(obj,source); if(day) days.push(day);
     const w=normalizeHealthWorkout(obj,source); if(w) workouts.push(w);
   }
-  return {days,workouts};
+  return {days,workouts,hasWorkoutsKey:false};
 }
 /* Acepta el JSON documentado de Björn Fit, variantes tolerantes y CSV.
    Formato recomendado:
@@ -1642,9 +2367,23 @@ function parseHealthImport(text){
     const root=Array.isArray(data)?{days:data}:(data.health||data.salud||data);
     const source=root.source||"Apple Salud";
     const rawDays=root.days||root.dias||(root.date||root.fecha?[root]:[]);
+    const hasWorkoutsKey=Array.isArray(root.workouts)||Array.isArray(root.entrenamientos);
     const rawWorkouts=root.workouts||root.entrenamientos||[];
-    return {days:rawDays.map(d=>normalizeHealthDay(d,source)).filter(Boolean),
-            workouts:rawWorkouts.map(w=>normalizeHealthWorkout(w,source)).filter(Boolean)};
+    const workouts=rawWorkouts.map(w=>normalizeHealthWorkout(w,source)).filter(Boolean);
+    const days=rawDays.map(d=>normalizeHealthDay(d,source)).filter(Boolean);
+    /* sessionsKnown: el archivo traía la clave workouts (aunque vacía), así
+       que las sesiones de esos días son conocidas. Con sesiones de un solo
+       día y varios días en el archivo, solo ese día queda marcado (salvo
+       que el archivo sea de un único día). Archivos antiguos sin workouts:
+       sessionsKnown=false. */
+    if(hasWorkoutsKey){
+      const workoutDates=new Set(workouts.map(w=>w.date));
+      days.forEach(d=>{
+        if(!workouts.length||workoutDates.has(d.date)||days.length===1)
+          d.sessionsKnown=true;
+      });
+    }
+    return {days,workouts,hasWorkoutsKey};
   }
   return parseHealthCsv(t,"Apple Salud");
 }
@@ -1664,6 +2403,7 @@ function mergeHealthData(existing,incoming){
       ["steps","sleepMinutes","restingHeartRate","activeKcal","weightKg"].forEach(k=>{
         if(d[k]!==null&&d[k]!==undefined) cur[k]=d[k];
       });
+      if(d.sessionsKnown) cur.sessionsKnown=true; /* nunca se degrada a desconocido */
       cur.source=d.source||cur.source; cur.updatedAt=d.updatedAt||cur.updatedAt;
     }
   });
@@ -1676,8 +2416,12 @@ function mergeHealthData(existing,incoming){
     else{
       const cur=byKey.get(k);
       if(w.title) cur.title=w.title;
+      if(w.start) cur.start=w.start;
+      if(w.durationMinutes) cur.durationMinutes=w.durationMinutes;
       if(w.distanceKm!==null&&w.distanceKm!==undefined) cur.distanceKm=w.distanceKm;
       if(w.activeKcal!==null&&w.activeKcal!==undefined) cur.activeKcal=w.activeKcal;
+      if(w.avgHeartRate!==null&&w.avgHeartRate!==undefined) cur.avgHeartRate=w.avgHeartRate;
+      if(w.maxHeartRate!==null&&w.maxHeartRate!==undefined) cur.maxHeartRate=w.maxHeartRate;
     }
   });
   const workouts=[...byKey.values()].sort((a,b)=>a.date.localeCompare(b.date)||String(a.start).localeCompare(String(b.start)));
@@ -1693,6 +2437,13 @@ function normalizeHealthState(){
   }
   if(!Array.isArray(S.health.workouts)) S.health.workouts=[];
   if(!("lastSync" in S.health)) S.health.lastSync=null;
+  Object.values(S.health.days).forEach(d=>{
+    if(d&&d.sessionsKnown===undefined) d.sessionsKnown=false;
+  });
+  S.health.workouts.forEach(w=>{
+    if(w&&w.avgHeartRate===undefined) w.avgHeartRate=null;
+    if(w&&w.maxHeartRate===undefined) w.maxHeartRate=null;
+  });
 }
 function healthDaysSorted(){
   normalizeHealthState();
@@ -1729,6 +2480,25 @@ function importHealthFile(input){
       const merged=mergeHealthData(S.health,incoming);
       S.health.days=merged.days; S.health.workouts=merged.workouts;
       S.health.lastSync=new Date().toISOString(); S.health.source="Apple Salud";
+      /* v0.6.2: si una sesión de Salud empareja con una carrera/sesión de la
+         app, la enriquece (FC, kcal) sin pisar datos mejores. La sesión de
+         Salud se queda guardada, pero al contar calorías se deduplica. */
+      const external=incoming.workouts.filter(w=>!isBjornFitHealthId(w.id))
+        .map(unifiedHealthWorkout);
+      const internal=[...S.runs.map(unifiedAppRun),
+                      ...S.sessions.map(unifiedStrengthSession)];
+      matchSessions(internal,external).matches.forEach(m=>{
+        const target=m.internal.kind==="run"
+          ?S.runs.find(r=>r.id===m.internal.refId)
+          :S.sessions.find(x=>x.id===m.internal.refId);
+        if(!target) return;
+        if(!target.avgHeartRate&&m.external.avgHeartRate)
+          target.avgHeartRate=m.external.avgHeartRate;
+        if(!target.maxHeartRate&&m.external.maxHeartRate)
+          target.maxHeartRate=m.external.maxHeartRate;
+        if(!target.caloriesKcal&&m.external.kcal>0)
+          target.caloriesKcal=Math.round(m.external.kcal);
+      });
       /* Peso importado -> perfil si es el más reciente */
       const withWeight=healthDaysSorted().filter(d=>d.weightKg);
       if(withWeight.length){
@@ -1764,9 +2534,10 @@ function healthSectionHtml(){
       <li>Para el <b>peso</b>: «Buscar muestras de salud» tipo <b>Peso</b>, orden <b>fecha descendente</b>, límite <b>1</b>; guarda el valor en la variable <b>Peso</b>.</li>
       <li>Para la <b>frecuencia cardíaca en reposo</b>: igual que el peso, tipo <b>Frecuencia cardíaca en reposo</b>, la más reciente → variable <b>FCReposo</b>.</li>
       <li>Para el <b>sueño</b>: «Buscar muestras de salud» tipo <b>Análisis del sueño</b> de anoche y suma su duración en horas → variable <b>SuenoHoras</b>. Si te resulta complicado, puedes dejarlo fuera: Björn Fit acepta los datos que haya.</li>
+      <li><b>Sesiones de hoy (recomendado, para no contar dos veces lo que ya registras en la app):</b> añade <b>«Buscar entrenamientos»</b> con fecha de inicio <b>hoy</b>. De cada entrenamiento quédate con su tipo, hora de inicio, duración en minutos, distancia en km, calorías activas y, si el atajo te lo da, la frecuencia cardíaca media. Si hoy no hubo ninguna sesión, deja la lista vacía como en la plantilla (<code>"workouts":[]</code>): así Björn Fit sabe que no hubo sesiones y no duplica calorías. Si hubo varias, repite el objeto de sesión por cada una, separados por comas.</li>
       <li>Añade la acción <b>«Texto»</b> y pega esta plantilla, sustituyendo cada hueco por su variable (toca donde va el número y elige la variable en la barra de encima del teclado):<br>
-      <code style="display:block;white-space:pre-wrap;background:var(--card2);border:1px solid var(--border);border-radius:10px;padding:10px;margin:8px 0;color:var(--text)">{"app":"BjornFitHealth","version":1,"days":[{"date":"FECHA-DE-HOY","steps":Pasos,"sleepHours":SuenoHoras,"restingHeartRate":FCReposo,"activeKcal":CaloriasActivas,"weightKg":Peso}]}</code>
-      Para la fecha, inserta la variable <b>Fecha actual</b> con formato <b>yyyy-MM-dd</b> (toca la variable insertada y elige «Formato de fecha» → personalizado).</li>
+      <code style="display:block;white-space:pre-wrap;background:var(--card2);border:1px solid var(--border);border-radius:10px;padding:10px;margin:8px 0;color:var(--text)">{"app":"BjornFitHealth","version":1,"days":[{"date":"FECHA-DE-HOY","steps":Pasos,"sleepHours":SuenoHoras,"restingHeartRate":FCReposo,"activeKcal":CaloriasActivas,"weightKg":Peso}],"workouts":[{"date":"FECHA-DE-HOY","type":"running","start":"HORA-DE-INICIO-ISO","durationMinutes":32,"distanceKm":5.4,"activeKcal":340,"avgHeartRate":152}]}</code>
+      Para la fecha, inserta la variable <b>Fecha actual</b> con formato <b>yyyy-MM-dd</b> (toca la variable insertada y elige «Formato de fecha» → personalizado). Para <b>start</b> usa la fecha de inicio del entrenamiento en formato ISO (p. ej. <code>2026-12-28T07:30:00+01:00</code>); <b>type</b> puede ser <code>running</code>, <code>strength</code> u otro tipo de Salud. Los archivos antiguos sin <code>workouts</code> siguen importando igual.</li>
       <li>Añade <b>«Guardar archivo»</b> con ese texto, nombre <b>bjornfit-salud.json</b>, en <b>Archivos → En mi iPhone</b> (o iCloud Drive). Desactiva «Preguntar dónde guardar» si quieres que sea automático.</li>
       <li>La primera vez que lo ejecutes, iOS te pedirá permiso para leer cada tipo de dato de Salud: acepta los que quieras compartir.</li>
       <li>Para usarlo: ejecuta el atajo (puedes añadirlo a la pantalla de inicio o automatizarlo cada mañana en Atajos → Automatización), abre Björn Fit → <b>Perfil → Importar desde Apple Salud</b> y elige <b>bjornfit-salud.json</b>. Importar el mismo archivo dos veces no duplica nada.</li>
