@@ -104,3 +104,9 @@ table.splits{width:100%;border-collapse:collapse;font-size:14px;margin:6px 0 10p
 table.splits th,table.splits td{text-align:right;padding:6px 8px;border-bottom:1px solid var(--border);font-variant-numeric:tabular-nums}
 table.splits th{color:var(--muted);font-weight:600}
 table.splits th:first-child,table.splits td:first-child{text-align:left}
+
+/* v0.6.3: balance calórico, histórico por días y programación de recetas */
+.balance-deficit{color:var(--ok)}
+.balance-superavit{color:var(--accent)}
+.history-row{border-top:1px solid var(--border);padding:8px 2px;font-size:14px}
+.sched-days{grid-template-columns:1fr 1fr}

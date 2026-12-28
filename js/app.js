@@ -1,5 +1,8 @@
 "use strict";
-/* Björn Fit PWA v0.6.2 — datos locales en este dispositivo, sin cuentas ni servidor.
+/* Björn Fit PWA v0.6.3 — datos locales en este dispositivo, sin cuentas ni servidor.
+   v0.6.3: «Balance calórico del día» en Hoy, histórico persistente por día
+   (S.history), programación semanal de recetas (días concretos o N días/semana),
+   fibra opcional y dos recetas de Ivan sembradas una sola vez.
    v0.6.2: ingredientes por filas, detalle de carrera (desnivel, parciales,
    FC), «Calorías gastadas» con deduplicación app/Salud/Strava e importación
    Strava por archivo GPX/TCX. v0.6.1: selector de recetas y sección
@@ -26,8 +29,135 @@ const DIETS=[["omnivora","Omnívora"],["vegetariana","Vegetariana"],["vegana","V
    Una receta propia/adaptada tiene la misma forma que una predefinida
    (id, name, meal, tags, minutes, kcal, protein, carbs, fat, ingredients,
    instructions, image) más: meals[] (comidas del día a las que sirve),
-   custom:true y adaptedFrom (id de origen o null). */
+   custom:true, adaptedFrom (id de origen o null), fiber (g por ración o
+   null si no se sabe), schedule (programación semanal o null), note y
+   macrosEstimated. La programación de una predefinida (no editable) vive
+   aparte en S.recipeSchedules[id]; la de una propia, en recipe.schedule. */
 const RECIPE_MEALS=["Desayuno","Comida","Cena","Snack"];
+const WEEKDAY_SHORT=["L","M","X","J","V","S","D"]; /* 1=lunes ... 7=domingo */
+const WEEKDAY_LONG=["lunes","martes","miércoles","jueves","viernes","sábado","domingo"];
+function weekdayMon1Of(dateStr){ /* 1=lunes ... 7=domingo, sin depender de zona horaria */
+  const p=String(dateStr||"").split("-").map(Number);
+  if(p.length!==3||p.some(isNaN)) return null;
+  const dow=new Date(Date.UTC(p[0],p[1]-1,p[2])).getUTCDay(); /* 0=domingo */
+  return dow===0?7:dow;
+}
+/* Programación semanal: null (sin programar, automática como siempre) |
+   {mode:"weekdays",weekdays:[1..7]} días concretos |
+   {mode:"daysPerWeek",count:1..7} N días por semana repartidos. */
+function normalizeRecipeSchedule(raw){
+  if(!raw||typeof raw!=="object") return null;
+  if(raw.mode==="weekdays"){
+    const days=[...new Set((Array.isArray(raw.weekdays)?raw.weekdays:[])
+      .map(Number).filter(d=>Number.isInteger(d)&&d>=1&&d<=7))].sort((a,b)=>a-b);
+    return days.length?{mode:"weekdays",weekdays:days}:null;
+  }
+  if(raw.mode==="daysPerWeek"){
+    const count=Math.round(Number(raw.count));
+    return count>=1&&count<=7?{mode:"daysPerWeek",count}:null;
+  }
+  return null;
+}
+function scheduleLabel(schedule){
+  const s=normalizeRecipeSchedule(schedule);
+  if(!s) return "Sin programar (automática)";
+  if(s.mode==="daysPerWeek")
+    return s.count===7?"Todos los días":s.count+(s.count===1?" día":" días")+" por semana";
+  if(s.weekdays.length===7) return "Todos los días";
+  return s.weekdays.map(d=>WEEKDAY_SHORT[d-1]).join(", ");
+}
+function scheduleHash(str){ /* determinista, para repartir/desempatar sin azar */
+  let h=0; const s=String(str||"");
+  for(let i=0;i<s.length;i++) h=(Math.imul(h,31)+s.charCodeAt(i))>>>0;
+  return h;
+}
+/* Colocación de recetas programadas en una semana de plan.
+   recipes: recetas con su schedule efectivo ya puesto en r.schedule.
+   dates: 7 fechas YYYY-MM-DD del plan; slots: comidas del día del perfil.
+   Reglas deterministas:
+   - Prioridad: días concretos antes que N días/semana; dentro de cada modo,
+     orden alfabético por nombre y luego id. La primera que llega a un hueco
+     (fecha+comida) se lo queda; las demás no cupo ese día y generan aviso.
+   - Una receta se coloca una vez al día, en la primera de sus comidas que
+     exista en los slots del perfil (si no existe, p. ej. snack con 3
+     comidas, aviso de «sin hueco»).
+   - N días/semana: se elige el subconjunto de días (búsqueda exhaustiva,
+     máx. 35 combinaciones) que más días libres ocupa, con menos días
+     seguidos (sin seguidos si es posible), mayor separación mínima y
+     desempate por hash del id (recetas distintas tienden a repartirse).
+   Devuelve {byDateSlot:{"fecha|Comida":recipeId}, warnings:[...]}. */
+function planScheduledPlacements(recipes,dates,slots){
+  const byDateSlot={}, warnings=[];
+  const scheduled=(recipes||[])
+    .map(r=>({recipe:r,schedule:normalizeRecipeSchedule(r&&r.schedule)}))
+    .filter(x=>x.schedule)
+    .sort((a,b)=>{
+      const pa=a.schedule.mode==="weekdays"?0:1, pb=b.schedule.mode==="weekdays"?0:1;
+      return pa-pb||String(a.recipe.name).localeCompare(String(b.recipe.name),"es")||
+        String(a.recipe.id).localeCompare(String(b.recipe.id));
+    });
+  const slotFor=r=>recipeMealsOf(r).find(m=>(slots||[]).includes(m))||null;
+  const warn=(r,date,slot,reason,message)=>
+    warnings.push({recipeId:r.id,recipeName:r.name,date:date||null,slot:slot||null,reason,message});
+  scheduled.forEach(({recipe:r,schedule})=>{
+    const slot=slotFor(r);
+    if(!slot){
+      warn(r,null,recipeMealsOf(r)[0],"sin-hueco",
+        `«${r.name}» está programada (${scheduleLabel(schedule).toLowerCase()}) pero tu perfil no tiene hueco de ${recipeMealsOf(r)[0].toLowerCase()} en el plan: no se ha colocado.`);
+      return;
+    }
+    if(schedule.mode==="weekdays"){
+      dates.forEach(date=>{
+        if(!schedule.weekdays.includes(weekdayMon1Of(date))) return;
+        const key=date+"|"+slot;
+        if(byDateSlot[key]){
+          const winner=(recipes||[]).find(x=>x.id===byDateSlot[key]);
+          warn(r,date,slot,"choque",
+            `«${r.name}» no cupo el ${WEEKDAY_LONG[weekdayMon1Of(date)-1]} ${date} en ${slot.toLowerCase()}: ese hueco ya lo ocupa «${winner?winner.name:byDateSlot[key]}» (prioridad de días concretos y orden alfabético). Cámbiala a mano si la prefieres.`);
+        } else byDateSlot[key]=r.id;
+      });
+      return;
+    }
+    /* N días/semana: mejor subconjunto de índices 0..6 */
+    const count=Math.min(schedule.count,dates.length);
+    const offset=scheduleHash(r.id)%7;
+    const free=dates.map(date=>!byDateSlot[date+"|"+slot]);
+    let best=null;
+    const consider=idxs=>{
+      const placed=idxs.filter(i=>free[i]).length;
+      let adj=0;
+      for(let k=1;k<idxs.length;k++) if(idxs[k]===idxs[k-1]+1) adj++;
+      let minGap=7;
+      if(idxs.length>1){
+        const gaps=[];
+        for(let k=1;k<idxs.length;k++) gaps.push(idxs[k]-idxs[k-1]);
+        gaps.push(7-(idxs[idxs.length-1]-idxs[0]));
+        minGap=Math.min(...gaps);
+      }
+      const tie=idxs.reduce((a,i)=>a+((i-offset+7)%7),0);
+      const cand={idxs:[...idxs],placed,adj,minGap,tie};
+      if(!best||cand.placed>best.placed||
+         (cand.placed===best.placed&&(cand.adj<best.adj||
+          (cand.adj===best.adj&&(cand.minGap>best.minGap||
+           (cand.minGap===best.minGap&&cand.tie<best.tie)))))) best=cand;
+    };
+    const walk=(start,chosen)=>{
+      if(chosen.length===count){ consider(chosen); return; }
+      for(let i=start;i<dates.length;i++){ chosen.push(i); walk(i+1,chosen); chosen.pop(); }
+    };
+    walk(0,[]);
+    let placedCount=0;
+    (best?best.idxs:[]).forEach(i=>{
+      const key=dates[i]+"|"+slot;
+      if(byDateSlot[key]) return;
+      byDateSlot[key]=r.id; placedCount++;
+    });
+    if(placedCount<count)
+      warn(r,null,slot,"choque",
+        `«${r.name}» está programada ${count} día(s) por semana en ${slot.toLowerCase()} pero solo cupo ${placedCount}: el resto de huecos ya los ocupan otras recetas programadas.`);
+  });
+  return {byDateSlot,warnings};
+}
 function recipeMealsOf(r){
   const list=Array.isArray(r&&r.meals)?r.meals.filter(m=>RECIPE_MEALS.includes(m)):[];
   if(list.length) return [...new Set(list)];
@@ -63,7 +193,12 @@ function normalizeCustomRecipe(raw,makeId){
   return {id,name,meal:meals[0],meals,
     tags:Array.isArray(raw.tags)?raw.tags.filter(t=>typeof t==="string") : [],
     minutes:Math.round(num(raw.minutes)),kcal:num(raw.kcal),protein:num(raw.protein),
-    carbs:num(raw.carbs),fat:num(raw.fat),ingredients,
+    carbs:num(raw.carbs),fat:num(raw.fat),
+    fiber:(raw.fiber===null||raw.fiber===undefined||raw.fiber==="")?null:num(raw.fiber),
+    schedule:normalizeRecipeSchedule(raw.schedule),
+    note:String(raw.note||"").trim().slice(0,300),
+    macrosEstimated:raw.macrosEstimated===true,
+    ingredients,
     instructions:String(raw.instructions||"").trim(),image,
     custom:true,adaptedFrom:typeof raw.adaptedFrom==="string"&&raw.adaptedFrom?raw.adaptedFrom:null,
     createdAt:typeof raw.createdAt==="string"?raw.createdAt:null,
@@ -84,6 +219,9 @@ function cloneRecipeForAdapt(source,newId,nowIso){
   return {id:newId,name:String(source.name||"Receta")+" (adaptada)",meal:meals[0],meals:[...meals],
     tags:[...(source.tags||[])],minutes:source.minutes||0,kcal:source.kcal||0,
     protein:source.protein||0,carbs:source.carbs||0,fat:source.fat||0,
+    fiber:(source.fiber===null||source.fiber===undefined)?null:source.fiber,
+    schedule:normalizeRecipeSchedule(source.schedule),
+    note:source.note||"",macrosEstimated:source.macrosEstimated===true,
     ingredients:[...(source.ingredients||[])],instructions:source.instructions||"",
     image:source.image||"",custom:true,adaptedFrom:source.id,
     createdAt:nowIso||null,updatedAt:nowIso||null};
@@ -97,6 +235,12 @@ function validateRecipeDraft(d){
     errors.push("Añade al menos un ingrediente.");
   if(!(Number(d.kcal)>0)&&!(Number(d.protein)>0)&&!(Number(d.carbs)>0)&&!(Number(d.fat)>0))
     errors.push("Indica las kcal o los macros por ración.");
+  if(d.schedule&&d.schedule.mode==="weekdays"&&
+     !(d.schedule.weekdays||[]).filter(x=>x>=1&&x<=7).length)
+    errors.push("Elige al menos un día de la semana para la programación, o déjala sin programar.");
+  if(d.schedule&&d.schedule.mode==="daysPerWeek"&&
+     !(Number(d.schedule.count)>=1&&Number(d.schedule.count)<=7))
+    errors.push("Los días por semana deben estar entre 1 y 7.");
   return errors;
 }
 /* Sustituye en el plan las comidas que usaban una receta borrada.
@@ -155,8 +299,157 @@ function moveIngredientRow(rows,idx,dir){
   const tmp=out[idx]; out[idx]=out[j]; out[j]=tmp;
   return out;
 }
+/* v0.6.3: recetas de Ivan sembradas una sola vez (IDs estables). La tortita
+   lleva los macros que dio Ivan; el batido, una estimación editable con nota.
+   Ambas programadas todos los días (desayuno y snack/merienda). */
+const SEEDED_IVAN_RECIPES=[
+  {id:"ivan-tortita-avena",
+   name:"Tortita de avena con crema de cacahuete y arándanos",
+   meal:"Desayuno",meals:["Desayuno"],tags:[],minutes:0,
+   kcal:145,protein:14,carbs:13,fat:4,fiber:2,
+   schedule:{mode:"weekdays",weekdays:[1,2,3,4,5,6,7]},
+   note:"",macrosEstimated:false,
+   ingredients:["100 g tortita de avena","crema de cacahuete","arándanos"],
+   instructions:"Unta la crema de cacahuete sobre la tortita de avena y añade los arándanos por encima.",
+   image:"",custom:true,adaptedFrom:null,createdAt:null,updatedAt:null},
+  {id:"ivan-batido-proteina",
+   name:"Batido de proteína",
+   meal:"Snack",meals:["Snack"],tags:[],minutes:0,
+   kcal:167,protein:26,carbs:4,fat:6,fiber:null,
+   schedule:{mode:"weekdays",weekdays:[1,2,3,4,5,6,7]},
+   note:"Macros estimadas y editables: ajústalas a tu proteína en polvo y tu leche de almendra habituales.",
+   macrosEstimated:true,
+   ingredients:["30 g proteína en polvo","400 g leche de almendra"],
+   instructions:"Mezcla la proteína en polvo con la leche de almendra hasta que se disuelva bien.",
+   image:"",custom:true,adaptedFrom:null,createdAt:null,updatedAt:null},
+];
+/* Siembra idempotente: si el flag ya está puesto no toca nada (ni resucita
+   recetas borradas); si no, añade solo las que falten por id sin pisar una
+   existente con ese id (edición previa) y pone el flag. Pura: no muta la
+   lista de entrada. */
+function applySeededIvanRecipes(customRecipes,alreadySeeded){
+  const list=Array.isArray(customRecipes)?customRecipes.slice():[];
+  if(alreadySeeded) return {recipes:list,seeded:true,added:[]};
+  const added=[];
+  SEEDED_IVAN_RECIPES.forEach(seed=>{
+    if(list.some(r=>r&&r.id===seed.id)) return;
+    const copy=JSON.parse(JSON.stringify(seed));
+    list.push(copy); added.push(copy);
+  });
+  return {recipes:list,seeded:true,added};
+}
 /* RECIPE-PURE-END */
+/* BALANCE-PURE-START: balance calórico e histórico por día (sin DOM).
+   Balance hasta ahora = consumidas registradas − gastadas hasta ahora
+   (lógica v0.6.2). Proyección a día completo: se supone que hoy se come
+   hasta el objetivo (o lo ya consumido si ya se superó, sin comer más) y
+   que el gasto del día completo es la estimación de «Calorías gastadas»:
+     proyectado = max(consumidas, objetivo) − gasto estimado día completo.
+   Negativo = déficit, positivo = superávit. Todo son estimaciones. */
+function computeCalorieBalance(input){
+  const num=v=>{ const n=Number(v); return isFinite(n)?n:0; };
+  const consumedKcal=num(input&&input.consumedKcal);
+  const targetKcal=num(input&&input.targetKcal);
+  const burnedSoFarKcal=num(input&&input.burnedSoFarKcal);
+  const burnedFullDayKcal=num(input&&input.burnedFullDayKcal);
+  const balanceSoFarKcal=consumedKcal-burnedSoFarKcal;
+  const projectedConsumedKcal=Math.max(consumedKcal,targetKcal);
+  const projectedBalanceKcal=projectedConsumedKcal-burnedFullDayKcal;
+  const kind=v=>v<-0.5?"deficit":v>0.5?"superavit":"equilibrio";
+  return {consumedKcal,targetKcal,burnedSoFarKcal,burnedFullDayKcal,
+    balanceSoFarKcal,balanceKind:kind(balanceSoFarKcal),
+    remainingToTargetKcal:targetKcal-consumedKcal,
+    overTargetKcal:Math.max(0,consumedKcal-targetKcal),
+    projectedConsumedKcal,projectedBalanceKcal,
+    projectedKind:kind(projectedBalanceKcal)};
+}
+/* Snapshot pequeño por día (sin fotos ni recorridos): cabe de sobra en
+   localStorage (~200 bytes/día). El día actual se actualiza al usar la app;
+   al pasar de día se cierra una vez con el basal completo y queda
+   congelado (finalized:true), no se recalcula aunque luego se importen
+   datos de ese día. */
+function historyAddDays(dateStr,n){
+  const p=String(dateStr||"").split("-").map(Number);
+  const d=new Date(Date.UTC(p[0],(p[1]||1)-1,p[2]||1));
+  d.setUTCDate(d.getUTCDate()+n);
+  return d.getUTCFullYear()+"-"+String(d.getUTCMonth()+1).padStart(2,"0")+"-"+
+    String(d.getUTCDate()).padStart(2,"0");
+}
+function buildHistorySnapshot(input){
+  const r=v=>Math.round(Number(v)||0);
+  const burned=input.burned||{};
+  const consumedKcal=r(input.consumedKcal);
+  const burnedKcal=r(burned.total);
+  const weightKg=(input.weightKg===null||input.weightKg===undefined||
+    !(Number(input.weightKg)>0))?null:Math.round(Number(input.weightKg)*10)/10;
+  return {date:input.date,targetKcal:r(input.targetKcal),consumedKcal,
+    burnedKcal,
+    breakdown:{basal:r(burned.basalSoFar),strength:r(burned.strengthKcal),
+      running:r(burned.runningKcal),other:r(burned.otherKcal)},
+    balanceKcal:consumedKcal-burnedKcal,weightKg,
+    finalized:input.finalized===true,
+    updatedAt:input.updatedAt||null};
+}
+function normalizeHistorySnapshot(raw,dateKey){
+  if(!raw||typeof raw!=="object") return null;
+  const date=/^\d{4}-\d{2}-\d{2}$/.test(String(raw.date||""))?raw.date:dateKey;
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(String(date||""))) return null;
+  const b=(raw.breakdown&&typeof raw.breakdown==="object")?raw.breakdown:{};
+  return buildHistorySnapshot({date,targetKcal:raw.targetKcal,
+    consumedKcal:raw.consumedKcal,
+    burned:{total:raw.burnedKcal,basalSoFar:b.basal,strengthKcal:b.strength,
+      runningKcal:b.running,otherKcal:b.other},
+    weightKg:raw.weightKg,finalized:raw.finalized===true,
+    updatedAt:typeof raw.updatedAt==="string"?raw.updatedAt:null});
+}
+function normalizeHistory(raw){
+  const out={};
+  if(!raw||typeof raw!=="object"||Array.isArray(raw)) return out;
+  Object.keys(raw).sort().forEach(key=>{
+    const snap=normalizeHistorySnapshot(raw[key],key);
+    if(snap) out[snap.date]=snap;
+  });
+  return out;
+}
+/* Lista de los últimos N días (del más antiguo al más reciente) con
+   snapshot o null («sin datos»). */
+function historyRange(history,endDate,dayCount){
+  const out=[];
+  for(let i=dayCount-1;i>=0;i--){
+    const date=historyAddDays(endDate,-i);
+    out.push({date,snapshot:(history&&history[date])||null});
+  }
+  return out;
+}
+/* Totales y medias de los últimos N días, solo sobre días con registro. */
+function historyAverages(history,endDate,dayCount){
+  const days=historyRange(history,endDate,dayCount).filter(d=>d.snapshot);
+  const sum=k=>days.reduce((a,d)=>a+(Number(d.snapshot[k])||0),0);
+  const n=days.length;
+  const avg=k=>n?sum(k)/n:null;
+  return {dayCount,daysWithData:n,
+    totalConsumedKcal:sum("consumedKcal"),totalBurnedKcal:sum("burnedKcal"),
+    totalBalanceKcal:sum("balanceKcal"),
+    avgTargetKcal:avg("targetKcal"),avgConsumedKcal:avg("consumedKcal"),
+    avgBurnedKcal:avg("burnedKcal"),avgBalanceKcal:avg("balanceKcal")};
+}
+/* BALANCE-PURE-END */
 function allRecipes(){ return RECIPES.concat(S.customRecipes||[]); }
+function scheduleOf(recipe){
+  if(!recipe) return null;
+  if(recipe.custom) return normalizeRecipeSchedule(recipe.schedule);
+  return normalizeRecipeSchedule((S.recipeSchedules||{})[recipe.id]);
+}
+function normalizeRecipeSchedulesState(){
+  const out={};
+  if(S.recipeSchedules&&typeof S.recipeSchedules==="object"&&!Array.isArray(S.recipeSchedules))
+    Object.keys(S.recipeSchedules).forEach(id=>{
+      const s=normalizeRecipeSchedule(S.recipeSchedules[id]);
+      if(s&&/^[A-Za-z0-9_-]+$/.test(id)) out[id]=s;
+    });
+  S.recipeSchedules=out;
+}
+function normalizeHistoryState(){ S.history=normalizeHistory(S.history); }
 function normalizeRecipesState(){
   S.customRecipes=normalizeCustomRecipes(S.customRecipes,RECIPES.map(r=>r.id),uid);
 }
@@ -173,7 +466,7 @@ function defaultWorkoutDays(){
 function defaultState(){
   return {version:1,onboarded:false,
     profile:{name:"",sex:"female",age:35,height:165,weight:65,activity:1.55,adjust:-10,protein:2.0,fat:0.8,diet:"omnivora",avoid:"",meals:4,model:"female"},
-    photo:null,plan:null,foodLog:[],shopping:[],customRecipes:[],workoutDays:defaultWorkoutDays(),sessions:[],weights:[],activeSession:null,runPlans:[],runs:[],health:{days:{},workouts:[],lastSync:null,source:""}};
+    photo:null,plan:null,foodLog:[],shopping:[],customRecipes:[],recipeSchedules:{},seededIvanRecipesV063:false,history:{},workoutDays:defaultWorkoutDays(),sessions:[],weights:[],activeSession:null,runPlans:[],runs:[],health:{days:{},workouts:[],lastSync:null,source:""}};
 }
 let S;
 try{ S = Object.assign(defaultState(), JSON.parse(localStorage.getItem(LS_KEY)||"null")||{}); }
@@ -182,6 +475,10 @@ S.profile = Object.assign(defaultState().profile, S.profile||{});
 normalizeRecipesState();
 normalizeRunningState();
 normalizeHealthState();
+normalizeRecipeSchedulesState();
+normalizeHistoryState();
+/* La siembra v0.6.3 se hace al final del archivo, antes del primer render:
+   necesita constantes del plan (SLOT_W) ya inicializadas. */
 function save(){ try{ localStorage.setItem(LS_KEY, JSON.stringify(S)); return true; }
   catch(e){ toast("No se pudo guardar: almacenamiento lleno. Exporta una copia."); return false; } }
 
@@ -223,32 +520,97 @@ function servingFor(recipe,slot){
   const slotKcal=nutrition().target*SLOT_W[slot]/total;
   return Math.round(Math.min(1.8,Math.max(.5,slotKcal/recipe.kcal))*20)/20;
 }
+/* Pool automático de un hueco: como antes, pero las recetas programadas no
+   salen por azar fuera de sus días (solo donde las coloca la programación),
+   salvo que no quede ninguna otra elegible para ese hueco. */
+function autoRecipesForSlot(slot){
+  const list=eligibleRecipes(slot);
+  const unprogrammed=list.filter(r=>!scheduleOf(r));
+  return unprogrammed.length?unprogrammed:list;
+}
 function generatePlan(){
   const start=todayStr(), slots=slotsFor(S.profile.meals), days=[];
+  const dates=[]; for(let d=0;d<7;d++) dates.push(addDays(start,d));
+  /* Programadas: se colocan primero en su comida y día; el resto de huecos
+     se rellena con la rotación automática de siempre. Los choques quedan
+     en S.plan.warnings para avisar en Nutrición. */
+  const withSchedule=allRecipes()
+    .map(r=>({...r,schedule:scheduleOf(r)}))
+    .filter(r=>r.schedule);
+  const {byDateSlot,warnings}=planScheduledPlacements(withSchedule,dates,slots);
   for(let d=0;d<7;d++){
     const used={};
-    days.push({date:addDays(start,d),meals:slots.map((slot,i)=>{
-      const list=eligibleRecipes(slot);
+    days.push({date:dates[d],meals:slots.map((slot,i)=>{
+      const scheduledId=byDateSlot[dates[d]+"|"+slot];
+      if(scheduledId){
+        const r=recipeById(scheduledId);
+        if(r){ used[r.id]=1;
+          return {slot,recipeId:r.id,serving:servingFor(r,slot),consumed:false}; }
+      }
+      const list=autoRecipesForSlot(slot);
       let idx=(d*2+i)%list.length, r=list[idx];
       if(used[r.id]&&list.length>1){ idx=(idx+1)%list.length; r=list[idx]; }
       used[r.id]=1;
       return {slot,recipeId:r.id,serving:servingFor(r,slot),consumed:false};
     })});
   }
-  S.plan={weekStart:start,days};
+  S.plan={weekStart:start,days,warnings};
 }
 function ensurePlan(){
   if(!S.plan||!S.plan.days||todayStr()>S.plan.days[6].date) generatePlan();
 }
 function planDay(date){ ensurePlan(); return S.plan.days.find(d=>d.date===date)||null; }
-function mealMacros(m){ const r=recipeById(m.recipeId); if(!r) return {kcal:0,protein:0,carbs:0,fat:0};
-  return {kcal:r.kcal*m.serving,protein:r.protein*m.serving,carbs:r.carbs*m.serving,fat:r.fat*m.serving}; }
-function consumedToday(){
-  const t=todayStr(), day=planDay(t); let a={kcal:0,protein:0,carbs:0,fat:0};
-  if(day) day.meals.filter(m=>m.consumed).forEach(m=>{const x=mealMacros(m);for(const k in a)a[k]+=x[k];});
-  S.foodLog.filter(f=>f.date===t).forEach(f=>{a.kcal+=f.kcal;a.protein+=f.protein;a.carbs+=f.carbs;a.fat+=f.fat;});
+/* Siembra v0.6.3 (una vez, con flag): añade las recetas de Ivan si faltan y,
+   si ya había un plan en curso, las mete en sus huecos de hoy (si no están
+   marcadas consumidas) y de los días siguientes sin regenerar todo el plan.
+   Si el perfil no tiene hueco de snack, avisa en S.plan.warnings. */
+function ensureSeededIvanRecipes(){
+  const res=applySeededIvanRecipes(S.customRecipes,S.seededIvanRecipesV063===true);
+  S.customRecipes=res.recipes;
+  const flagChanged=S.seededIvanRecipesV063!==true;
+  S.seededIvanRecipesV063=true;
+  if(res.added.length&&S.plan&&Array.isArray(S.plan.days)){
+    const slots=slotsFor(S.profile.meals), today=todayStr();
+    if(!Array.isArray(S.plan.warnings)) S.plan.warnings=[];
+    res.added.forEach(recipe=>{
+      const slot=recipeMealsOf(recipe).find(m=>slots.includes(m));
+      if(!slot){
+        const msg=`«${recipe.name}» está programada todos los días pero tu perfil no tiene hueco de ${recipeMealsOf(recipe)[0].toLowerCase()} en el plan: no se ha colocado.`;
+        if(!S.plan.warnings.some(w=>w.recipeId===recipe.id&&w.reason==="sin-hueco"))
+          S.plan.warnings.push({recipeId:recipe.id,recipeName:recipe.name,date:null,
+            slot:recipeMealsOf(recipe)[0],reason:"sin-hueco",message:msg});
+        return;
+      }
+      S.plan.days.forEach(day=>{
+        if(day.date<today) return;
+        const meal=day.meals.find(m=>m.slot===slot);
+        if(!meal) return;
+        if(day.date===today&&meal.consumed) return; /* no reescribir lo ya comido */
+        meal.recipeId=recipe.id; meal.serving=servingFor(recipe,slot);
+        meal.consumed=false;
+      });
+    });
+  }
+  if(res.added.length||flagChanged) save();
+  return res;
+}
+function mealMacros(m){ const r=recipeById(m.recipeId); if(!r) return {kcal:0,protein:0,carbs:0,fat:0,fiber:0};
+  return {kcal:r.kcal*m.serving,protein:r.protein*m.serving,carbs:r.carbs*m.serving,
+    fat:r.fat*m.serving,fiber:(r.fiber||0)*m.serving}; }
+/* Consumido registrado en una fecha: comidas del plan marcadas consumidas
+   (si ese día sigue en el plan actual) + comida manual de ese día. */
+function consumedOnDate(date){
+  let a={kcal:0,protein:0,carbs:0,fat:0,fiber:0};
+  const day=(S.plan&&Array.isArray(S.plan.days))?
+    S.plan.days.find(d=>d.date===date):null;
+  if(day) day.meals.filter(m=>m.consumed).forEach(m=>{
+    const x=mealMacros(m); for(const k in a) a[k]+=x[k]; });
+  (S.foodLog||[]).filter(f=>f.date===date).forEach(f=>{
+    a.kcal+=f.kcal||0; a.protein+=f.protein||0; a.carbs+=f.carbs||0;
+    a.fat+=f.fat||0; a.fiber+=f.fiber||0; });
   return a;
 }
+function consumedToday(){ ensurePlan(); return consumedOnDate(todayStr()); }
 /* Lista de la compra */
 function parseIngredient(line,serving){
   let m=line.match(/^([\d]+(?:[.,][\d]+)?)\s*(g|ml|kg|l)\s+(.+)$/i);
@@ -301,7 +663,7 @@ let recipeFilterMeal="Todas", recipeSearchQuery="";
 function toast(msg){ const t=$("#toast"); t.textContent=msg; t.hidden=false; clearTimeout(t._h); t._h=setTimeout(()=>t.hidden=true,2600); }
 function avatarHtml(size){ return S.photo?`<img class="avatar" style="width:${size}px;height:${size}px" src="${S.photo}" alt="Foto de perfil">`
   :`<div class="avatar avatar-ph" style="width:${size}px;height:${size}px" aria-hidden="true">👤</div>`; }
-function macroChips(m){ return `<div class="macro"><span class="chip"><b>${fmt(m.kcal)}</b> kcal</span><span class="chip">Proteína <b>${fmt(m.protein)} g</b></span><span class="chip">Hidratos <b>${fmt(m.carbs)} g</b></span><span class="chip">Grasa <b>${fmt(m.fat)} g</b></span></div>`; }
+function macroChips(m){ return `<div class="macro"><span class="chip"><b>${fmt(m.kcal)}</b> kcal</span><span class="chip">Proteína <b>${fmt(m.protein)} g</b></span><span class="chip">Hidratos <b>${fmt(m.carbs)} g</b></span><span class="chip">Grasa <b>${fmt(m.fat)} g</b></span>${m.fiber?`<span class="chip">Fibra <b>${fmt(m.fiber)} g</b></span>`:""}</div>`; }
 function recipeImgHtml(r,cls){
   return r.image?`<img class="${cls}" src="${esc(r.image)}" alt="Foto del plato: ${esc(r.name)}" loading="lazy">`
     :`<div class="${cls} recipe-ph" aria-hidden="true">🍽️</div>`;
@@ -326,12 +688,15 @@ function mealCard(m,date,idx,showCheck){
 function showRecipe(id,serving=1,backDate=null,backIdx=null){
   const r=recipeById(id); if(!r) return;
   const origin=r.custom?(r.adaptedFrom?"Receta adaptada por ti":"Receta propia"):"Receta predefinida";
+  const schedule=scheduleOf(r);
   openSheet(`${recipeImgHtml(r,"hero")}
     <h2>${esc(r.name)} ${recipeBadge(r)}</h2>
     <p class="sub">${esc(recipeMealsOf(r).join(" · "))}${r.minutes?" · "+r.minutes+" min":""} · ${origin}</p>
     <p class="small-text" style="margin:0">Por ración${serving!==1?` (en tu plan: ración ×${fmt(serving,2)})`:""}:</p>
-    ${macroChips({kcal:r.kcal,protein:r.protein,carbs:r.carbs,fat:r.fat})}
-    ${serving!==1?`<p class="small-text">Con tu ración del plan: ${fmt(r.kcal*serving)} kcal · P ${fmt(r.protein*serving)} g · H ${fmt(r.carbs*serving)} g · G ${fmt(r.fat*serving)} g</p>`:""}
+    ${macroChips({kcal:r.kcal,protein:r.protein,carbs:r.carbs,fat:r.fat,fiber:r.fiber||0})}
+    ${r.note?`<p class="small-text">ℹ️ ${esc(r.note)}</p>`:""}
+    ${serving!==1?`<p class="small-text">Con tu ración del plan: ${fmt(r.kcal*serving)} kcal · P ${fmt(r.protein*serving)} g · H ${fmt(r.carbs*serving)} g · G ${fmt(r.fat*serving)} g${r.fiber?` · Fibra ${fmt(r.fiber*serving)} g`:""}</p>`:""}
+    <p class="small-text">📅 Programación semanal: <b>${esc(scheduleLabel(schedule))}</b>${schedule?" — se coloca sola en el plan al generarlo/regenerarlo; puedes cambiarla a mano cualquier día.":" — entra en el plan automáticamente como hasta ahora."}</p>
     <h3 style="margin-top:16px">Ingredientes${serving!==1?" (cantidad para tu ración)":""}</h3>
     ${r.ingredients.length?`<ul>${r.ingredients.map(i=>`<li>${esc(scaleIngredient(i,serving))}</li>`).join("")}</ul>`:`<p class="small-text">Sin ingredientes indicados.</p>`}
     <h3>Preparación</h3><p>${r.instructions?esc(r.instructions):'<span class="small-text">Sin preparación indicada.</span>'}</p>
@@ -339,6 +704,7 @@ function showRecipe(id,serving=1,backDate=null,backIdx=null){
       ${r.custom?`<button class="small" onclick="openRecipeEditor('${r.id}')">Editar</button>
       <button class="danger small" onclick="deleteCustomRecipe('${r.id}')">Borrar</button>`
       :`<button class="small" onclick="adaptRecipe('${r.id}')">Adaptar a mi manera</button>`}
+      <button class="secondary small" onclick="openScheduleEditor('${r.id}')">📅 Programar</button>
       <button class="secondary small" onclick="${backDate?`openRecipePicker('${backDate}',${backIdx})`:"closeSheet()"}">${backDate?"← Volver al selector":"Cerrar"}</button>
     </div>
     ${r.custom?"":'<p class="small-text">«Adaptar» crea una copia tuya editable; la predefinida queda intacta y no se puede borrar.</p>'}`);
@@ -396,7 +762,7 @@ function recipePickerListHtml(date,idx,query){
     return `<div class="card picker-item ${isCurrent?"picker-current":""}">
       <div class="row">${recipeImgHtml(r,"thumb")}
         <div class="grow"><h3>${esc(r.name)} ${recipeBadge(r)}${isCurrent?' <span class="badge badge-ok">Actual</span>':""}</h3>
-        <div class="small-text">${r.minutes?r.minutes+" min · ":""}por ración: ${fmt(r.kcal)} kcal · P ${fmt(r.protein)} g · H ${fmt(r.carbs)} g · G ${fmt(r.fat)} g</div>
+        <div class="small-text">${r.minutes?r.minutes+" min · ":""}por ración: ${fmt(r.kcal)} kcal · P ${fmt(r.protein)} g · H ${fmt(r.carbs)} g · G ${fmt(r.fat)} g${r.fiber?` · Fibra ${fmt(r.fiber)} g`:""}${scheduleOf(r)?` · 📅 ${esc(scheduleLabel(scheduleOf(r)))}`:""}</div>
         <div class="small-text">En tu plan: ración ×${fmt(serving,2)} ≈ <b>${fmt(r.kcal*serving)} kcal</b>${!dietOk?" · ⚠️ fuera de tu dieta":""}${hasAvoid?" · ⚠️ lleva un ingrediente a evitar":""}</div></div>
       </div>
       <div class="row" style="margin-top:10px;flex-wrap:wrap">
@@ -431,15 +797,19 @@ function coachTip(){
 }
 /* v0.6.2: «Calorías gastadas» de hoy (derivado: se recalcula al registrar
    o importar; fórmula documentada en el bloque ENERGY-PURE). */
-function burnedToday(){
-  const now=new Date();
+function burnedOnDate(date,minutesElapsed){
   normalizeHealthState();
   return computeBurnedCalories({
-    bmr:nutrition().bmr,weightKg:S.profile.weight,date:todayStr(),
-    minutesElapsed:now.getHours()*60+now.getMinutes()+now.getSeconds()/60,
+    bmr:nutrition().bmr,weightKg:S.profile.weight,date,
+    minutesElapsed,
     runs:S.runs,sessions:S.sessions,
     healthWorkouts:S.health.workouts,
-    healthDay:S.health.days[todayStr()]||null});
+    healthDay:S.health.days[date]||null});
+}
+function burnedToday(){
+  const now=new Date();
+  return burnedOnDate(todayStr(),
+    now.getHours()*60+now.getMinutes()+now.getSeconds()/60);
 }
 function burnedCardHtml(){
   const b=burnedToday();
@@ -459,6 +829,142 @@ function burnedCardHtml(){
     <p class="small-text">Son estimaciones; las sesiones registradas en la app y en Salud a la vez se cuentan una sola vez.</p>
   </div>`;
 }
+/* v0.6.3: «Balance calórico del día» e histórico persistente por día. */
+function signedKcal(v){
+  const n=Math.round(Number(v)||0);
+  return (n>0?"+":n<0?"−":"")+fmt(Math.abs(n));
+}
+function balanceKindLabel(kind){
+  return kind==="deficit"?"déficit":kind==="superavit"?"superávit":"equilibrio";
+}
+function balanceToday(){
+  const burned=burnedToday();
+  return {burned,balance:computeCalorieBalance({
+    consumedKcal:consumedToday().kcal,targetKcal:nutrition().target,
+    burnedSoFarKcal:burned.total,burnedFullDayKcal:burned.fullDayEstimate})};
+}
+function balanceCardHtml(){
+  const {balance:b}=balanceToday();
+  const cls=b.balanceKind==="deficit"?"balance-deficit":
+    b.balanceKind==="superavit"?"balance-superavit":"";
+  const pcls=b.projectedKind==="deficit"?"balance-deficit":
+    b.projectedKind==="superavit"?"balance-superavit":"";
+  const row=(label,val)=>`<div class="row" style="justify-content:space-between;margin:4px 0">
+    <span>${label}</span><b>${val}</b></div>`;
+  return `<div class="card"><h3>⚖️ Balance calórico del día</h3>
+    <div class="row"><div class="grow"><div class="small-text">Balance hasta ahora (${balanceKindLabel(b.balanceKind)})</div>
+    <div class="big ${cls}">${signedKcal(b.balanceSoFarKcal)} <span class="small-text">kcal</span></div></div>
+    <div style="text-align:right"><div class="small-text">Proyección a día completo</div>
+    <div class="big ${pcls}">${signedKcal(b.projectedBalanceKcal)}</div>
+    <div class="small-text">kcal · ${balanceKindLabel(b.projectedKind)}</div></div></div>
+    ${row("Consumidas registradas",fmt(b.consumedKcal)+" kcal")}
+    ${row("Gastadas hasta ahora",fmt(b.burnedSoFarKcal)+" kcal")}
+    ${row("Objetivo del día",fmt(b.targetKcal)+" kcal")}
+    ${b.remainingToTargetKcal>=0
+      ?row("Te quedan hasta el objetivo",fmt(b.remainingToTargetKcal)+" kcal")
+      :row("Ya superas el objetivo en",fmt(b.overTargetKcal)+" kcal")}
+    <p class="small-text">Proyección: si hoy comes hasta tu objetivo (${fmt(b.projectedConsumedKcal)} kcal${b.overTargetKcal>0?", ya superado, sin contar más comidas":""}) y el gasto estimado del día completo es ${fmt(b.burnedFullDayKcal)} kcal, el balance sería ${signedKcal(b.projectedBalanceKcal)} kcal (${balanceKindLabel(b.projectedKind)}). Son estimaciones: marca las comidas consumidas y registra sesiones para que se acerque a la realidad.</p>
+    <button class="secondary small" onclick="openHistory()">📅 Ver histórico por días</button>
+  </div>`;
+}
+function weightOnDate(date){
+  const entry=(S.weights||[]).filter(w=>w.date===date).pop();
+  if(entry&&entry.kg>0) return entry.kg;
+  normalizeHealthState();
+  const day=S.health.days[date];
+  return day&&day.weightKg>0?day.weightKg:null;
+}
+/* Genera/actualiza el snapshot de hoy y cierra (congela) los días pasados
+   que aún no estuvieran cerrados. Se llama en cada render con la sesión
+   iniciada, así cualquier cambio relevante (marcar comida, comida manual,
+   sesión, running, importar Salud/Strava, peso, perfil) se refleja al
+   volver a pintar. Solo guarda si algo cambió de verdad. */
+function refreshHistorySnapshot(now=new Date()){
+  if(!S.onboarded) return false;
+  normalizeHistoryState();
+  const today=todayStr(now);
+  let changed=false;
+  Object.keys(S.history).forEach(date=>{
+    const snap=S.history[date];
+    if(date>=today||snap.finalized) return;
+    /* cierre del día: basal completo; consumidas del plan si ese día sigue
+       en él, si no las del snapshot; objetivo y peso, los de ese día */
+    const inPlan=S.plan&&Array.isArray(S.plan.days)&&
+      S.plan.days.some(d=>d.date===date);
+    S.history[date]=buildHistorySnapshot({date,targetKcal:snap.targetKcal,
+      consumedKcal:inPlan?consumedOnDate(date).kcal:snap.consumedKcal,
+      burned:burnedOnDate(date,1440),
+      weightKg:weightOnDate(date)??snap.weightKg,
+      finalized:true,updatedAt:now.toISOString()});
+    changed=true;
+  });
+  const fresh=buildHistorySnapshot({date:today,targetKcal:nutrition().target,
+    consumedKcal:consumedToday().kcal,burned:burnedToday(),
+    weightKg:weightOnDate(today),finalized:false,
+    updatedAt:now.toISOString()});
+  const prev=S.history[today];
+  const core=s=>JSON.stringify({...s,updatedAt:null});
+  if(!prev||core(prev)!==core(fresh)){ S.history[today]=fresh; changed=true; }
+  if(changed) save();
+  return changed;
+}
+let historySelectedDate=null;
+function historySnapshotHtml(snap){
+  if(!snap) return `<p class="small-text">Sin datos para este día: no hay registro guardado.</p>`;
+  const cls=snap.balanceKcal<0?"balance-deficit":snap.balanceKcal>0?"balance-superavit":"";
+  const row=(label,val)=>`<div class="row" style="justify-content:space-between;margin:4px 0">
+    <span>${label}</span><b>${val}</b></div>`;
+  return `${row("Objetivo",fmt(snap.targetKcal)+" kcal")}
+    ${row("Consumidas",fmt(snap.consumedKcal)+" kcal")}
+    ${row("Gastadas"+(snap.finalized?"":" (hasta ahora)"),fmt(snap.burnedKcal)+" kcal")}
+    <p class="small-text" style="margin:2px 0 6px">Desglose gasto: basal ${fmt(snap.breakdown.basal)} · fuerza ${fmt(snap.breakdown.strength)} · running ${fmt(snap.breakdown.running)} · otra actividad/pasos ${fmt(snap.breakdown.other)} kcal</p>
+    <div class="row" style="justify-content:space-between;margin:4px 0">
+      <span>Balance (${snap.balanceKcal<0?"déficit":snap.balanceKcal>0?"superávit":"equilibrio"})</span>
+      <b class="${cls}">${signedKcal(snap.balanceKcal)} kcal</b></div>
+    ${snap.weightKg?row("Peso",fmt(snap.weightKg,1)+" kg"):""}`;
+}
+function historyAveragesHtml(days){
+  const a=historyAverages(S.history,todayStr(),days);
+  if(!a.daysWithData)
+    return `<div class="card"><h3>Últimos ${days} días</h3><p class="small-text">Sin datos todavía.</p></div>`;
+  const row=(label,val)=>`<div class="row" style="justify-content:space-between;margin:4px 0">
+    <span>${label}</span><b>${val}</b></div>`;
+  return `<div class="card"><h3>Últimos ${days} días <span class="small-text">(${a.daysWithData} con datos)</span></h3>
+    ${row("Media consumidas/día",fmt(a.avgConsumedKcal)+" kcal")}
+    ${row("Media gastadas/día",fmt(a.avgBurnedKcal)+" kcal")}
+    ${row("Media objetivo/día",fmt(a.avgTargetKcal)+" kcal")}
+    ${row("Balance medio/día",signedKcal(a.avgBalanceKcal)+" kcal")}
+    ${row("Totales (consumidas / gastadas / balance)",
+      fmt(a.totalConsumedKcal)+" / "+fmt(a.totalBurnedKcal)+" / "+signedKcal(a.totalBalanceKcal)+" kcal")}
+  </div>`;
+}
+function historySheetHtml(){
+  normalizeHistoryState();
+  const today=todayStr();
+  const selected=historySelectedDate||today;
+  const list=historyRange(S.history,today,30).slice().reverse();
+  return `<h2>📅 Histórico calórico</h2>
+    <p class="sub">Un registro pequeño por día, guardado solo en este móvil y incluido en la copia JSON. Hoy se actualiza al usar la app; los días pasados quedan cerrados. Sin registro = sin datos.</p>
+    <label>Día a consultar</label>
+    <input type="date" value="${selected}" max="${today}"
+      onchange="historySelectedDate=this.value;openHistory()">
+    <div class="card" style="margin-top:12px"><h3 style="text-transform:capitalize">${dayLabel(selected)}${selected===today?" · hoy":""}</h3>
+    ${historySnapshotHtml(S.history[selected]||null)}</div>
+    ${historyAveragesHtml(7)}
+    ${historyAveragesHtml(30)}
+    <h3 style="margin-top:16px">Últimos 30 días</h3>
+    ${list.map(({date,snapshot:snap})=>`<div class="row history-row">
+      <span class="grow" style="text-transform:capitalize">${dayLabel(date)}${date===today?" · hoy":""}</span>
+      ${snap?`<span class="small-text">${fmt(snap.consumedKcal)} − ${fmt(snap.burnedKcal)} =</span>
+        <b class="${snap.balanceKcal<0?"balance-deficit":snap.balanceKcal>0?"balance-superavit":""}">${signedKcal(snap.balanceKcal)} kcal</b>`
+        :'<span class="small-text">sin datos</span>'}
+    </div>`).join("")}
+    <button class="secondary" style="margin-top:14px" onclick="closeSheet()">Cerrar</button>`;
+}
+function openHistory(){
+  refreshHistorySnapshot();
+  openSheet(historySheetHtml());
+}
 function viewHoy(){
   const n=nutrition(), c=consumedToday(), day=planDay(todayStr());
   const pct=Math.min(100,n.target?c.kcal/n.target*100:0);
@@ -472,6 +978,7 @@ function viewHoy(){
     ${macroChips({kcal:c.kcal,protein:c.protein,carbs:c.carbs,fat:c.fat})}
     <p class="small-text">Objetivo: proteína ${fmt(n.protein)} g · hidratos ${fmt(n.carbs)} g · grasa ${fmt(n.fat)} g</p></div>
   ${burnedCardHtml()}
+  ${balanceCardHtml()}
   <div class="info">💬 <b>Coach:</b> ${esc(coachTip())}</div>
   ${healthCardHtml()}
   <h2>Comidas de hoy</h2>
@@ -505,7 +1012,10 @@ function viewNutricion(){
   <div class="seg"><button class="${nutritionView==="plan"?"active":""}" onclick="nutritionView='plan';render()">Plan semanal</button>
   <button class="${nutritionView==="compra"?"active":""}" onclick="nutritionView='compra';render()">Compra</button></div>`;
   if(nutritionView==="plan"){
-    h+=`<div class="row" style="margin:14px 0"><button class="secondary small" onclick="generatePlan();save();render();toast('Plan regenerado')">Regenerar plan</button></div>`;
+    h+=`<div class="row" style="margin:14px 0"><button class="secondary small" onclick="regeneratePlanUI()">Regenerar plan</button></div>`;
+    const warnings=(S.plan&&S.plan.warnings)||[];
+    if(warnings.length)
+      h+=`<div class="warn">📅 <b>Programación:</b><ul style="margin:6px 0 0">${warnings.map(w=>`<li>${esc(w.message)}</li>`).join("")}</ul></div>`;
     S.plan.days.forEach(day=>{
       const tot=day.meals.reduce((a,m)=>a+mealMacros(m).kcal,0);
       h+=`<div class="day-head"><h2 style="margin:0;text-transform:capitalize">${dayLabel(day.date)}${day.date===todayStr()?" · hoy":""}</h2><span class="chip"><b>${fmt(tot)}</b> kcal</span></div>`;
@@ -515,12 +1025,18 @@ function viewNutricion(){
   return h;
 }
 
+function regeneratePlanUI(){
+  generatePlan(); save(); render();
+  const n=((S.plan&&S.plan.warnings)||[]).length;
+  toast(n?`Plan regenerado · ⚠️ ${n} aviso(s) de programación, míralos arriba`
+         :"Plan regenerado");
+}
 /* ================= v0.6.1: sección Recetas ================= */
 function recipeCardHtml(r){
   return `<div class="card"><div class="row">
     ${recipeImgHtml(r,"thumb")}
     <div class="grow"><h3>${esc(r.name)} ${recipeBadge(r)}</h3>
-    <div class="small-text">${esc(recipeMealsOf(r).join(" · "))}${r.minutes?" · "+r.minutes+" min":""} · por ración ${fmt(r.kcal)} kcal · P ${fmt(r.protein)} g · H ${fmt(r.carbs)} g · G ${fmt(r.fat)} g</div></div>
+    <div class="small-text">${esc(recipeMealsOf(r).join(" · "))}${r.minutes?" · "+r.minutes+" min":""} · por ración ${fmt(r.kcal)} kcal · P ${fmt(r.protein)} g · H ${fmt(r.carbs)} g · G ${fmt(r.fat)} g${r.fiber?` · Fibra ${fmt(r.fiber)} g`:""}${scheduleOf(r)?` · 📅 ${esc(scheduleLabel(scheduleOf(r)))}`:""}</div></div>
     </div>
     <div class="row" style="margin-top:10px;flex-wrap:wrap">
       <button class="secondary small" onclick="showRecipe('${r.id}',1)">Ver ficha</button>
@@ -579,17 +1095,100 @@ function openRecipeEditor(id){
   if(existing&&!existing.custom){ adaptRecipe(id); return; }
   recipeEditor={mode:existing?"edit":"new",id:existing?existing.id:null,
     adaptedFrom:existing?existing.adaptedFrom:null,photo:existing?existing.image:"",
+    note:existing?existing.note||"":"",macrosEstimated:!!(existing&&existing.macrosEstimated),
+    origMacros:existing?[existing.kcal,existing.protein,existing.carbs,existing.fat]:null,
     ingredientRows:ingredientRowsFromLines(existing?existing.ingredients:[])};
   showRecipeForm(existing||{name:"",meals:["Comida"],minutes:"",ingredients:[],instructions:"",
-    kcal:"",protein:"",carbs:"",fat:"",image:""});
+    kcal:"",protein:"",carbs:"",fat:"",fiber:"",schedule:null,image:""});
 }
 function adaptRecipe(id){
   const source=recipeById(id); if(!source) return;
   const draft=cloneRecipeForAdapt(source,"custom-"+uid(),new Date().toISOString());
+  draft.schedule=scheduleOf(source); /* hereda también la programación de la predefinida */
   recipeEditor={mode:"adapt",id:null,adaptedFrom:source.id,photo:draft.image,draftId:draft.id,
+    note:draft.note||"",macrosEstimated:draft.macrosEstimated===true,
+    origMacros:[draft.kcal,draft.protein,draft.carbs,draft.fat],
     ingredientRows:ingredientRowsFromLines(draft.ingredients)};
   showRecipeForm(draft);
   toast("Copia editable creada como borrador: ajusta y guarda");
+}
+/* Controles de programación semanal compartidos por el editor de recetas
+   (prefijo rf) y la ficha «Programar» (prefijo ps). */
+function scheduleFieldsHtml(prefix,schedule){
+  const s=normalizeRecipeSchedule(schedule);
+  const mode=s?s.mode:"none";
+  const count=s&&s.mode==="daysPerWeek"?s.count:3;
+  const days=s&&s.mode==="weekdays"?s.weekdays:[];
+  return `<label>Programación semanal</label>
+    <select id="${prefix}-sched-mode" onchange="toggleScheduleFields('${prefix}')">
+      <option value="none" ${mode==="none"?"selected":""}>Sin programar (automática, como hasta ahora)</option>
+      <option value="daysPerWeek" ${mode==="daysPerWeek"?"selected":""}>N días por semana (repartidos, sin seguidos si se puede)</option>
+      <option value="weekdays" ${mode==="weekdays"?"selected":""}>Días concretos de la semana</option>
+    </select>
+    <div id="${prefix}-sched-count-wrap" ${mode==="daysPerWeek"?"":'style="display:none"'}>
+      <label>Días por semana</label>
+      <select id="${prefix}-sched-count">${[1,2,3,4,5,6,7].map(n=>
+        `<option value="${n}" ${count===n?"selected":""}>${n}${n===7?" (todos los días)":""}</option>`).join("")}</select>
+    </div>
+    <div id="${prefix}-sched-days-wrap" ${mode==="weekdays"?"":'style="display:none"'}>
+      <label>Días (L = lunes … D = domingo)</label>
+      <div class="check-grid sched-days">${WEEKDAY_SHORT.map((label,i)=>
+        `<label class="check-item"><input type="checkbox" class="check" id="${prefix}-sched-day-${i+1}" ${days.includes(i+1)?"checked":""}> ${label} · ${WEEKDAY_LONG[i]}</label>`).join("")}</div>
+    </div>
+    <p class="small-text">La programación se aplica al generar/regenerar el plan semanal (Nutrición → Regenerar plan). Si dos recetas programadas chocan en la misma comida y día, gana la de días concretos (y, entre iguales, la primera por orden alfabético) y la otra se avisa en Nutrición. Cambiar una comida a mano sigue siendo posible cualquier día.</p>`;
+}
+function toggleScheduleFields(prefix){
+  const modeEl=$("#"+prefix+"-sched-mode"); if(!modeEl) return;
+  const countWrap=$("#"+prefix+"-sched-count-wrap");
+  const daysWrap=$("#"+prefix+"-sched-days-wrap");
+  if(countWrap) countWrap.style.display=modeEl.value==="daysPerWeek"?"":"none";
+  if(daysWrap) daysWrap.style.display=modeEl.value==="weekdays"?"":"none";
+}
+function readScheduleFromForm(prefix){
+  const modeEl=$("#"+prefix+"-sched-mode");
+  if(!modeEl||(modeEl.value!=="daysPerWeek"&&modeEl.value!=="weekdays")) return null;
+  if(modeEl.value==="daysPerWeek"){
+    const countEl=$("#"+prefix+"-sched-count");
+    return {mode:"daysPerWeek",count:parseInt(countEl&&countEl.value)||0};
+  }
+  const weekdays=[];
+  for(let d=1;d<=7;d++){
+    const el=$("#"+prefix+"-sched-day-"+d);
+    if(el&&el.checked) weekdays.push(d);
+  }
+  return {mode:"weekdays",weekdays};
+}
+/* «Programar» desde la ficha: vale para propias (recipe.schedule) y
+   predefinidas (S.recipeSchedules[id], sin tocar la receta original). */
+function openScheduleEditor(id){
+  const r=recipeById(id); if(!r) return;
+  openSheet(`<h2>📅 Programar receta</h2>
+    <p class="sub"><b>${esc(r.name)}</b> · ${esc(recipeMealsOf(r).join(" · "))}. Ahora: ${esc(scheduleLabel(scheduleOf(r)))}.</p>
+    ${scheduleFieldsHtml("ps",scheduleOf(r))}
+    <div class="row" style="margin-top:14px;flex-wrap:wrap">
+      <button onclick="saveScheduleForm('${r.id}')">Guardar programación</button>
+      <button class="secondary" onclick="showRecipe('${r.id}')">Cancelar</button>
+    </div>`);
+}
+function saveScheduleForm(id){
+  const r=recipeById(id); if(!r) return;
+  const schedule=readScheduleFromForm("ps");
+  if(schedule&&schedule.mode==="weekdays"&&!schedule.weekdays.length){
+    toast("Elige al menos un día de la semana, o déjala sin programar"); return;
+  }
+  if(r.custom){
+    const i=(S.customRecipes||[]).findIndex(x=>x.id===id);
+    if(i<0) return;
+    S.customRecipes[i]=normalizeCustomRecipe(
+      {...S.customRecipes[i],schedule,updatedAt:new Date().toISOString()},uid);
+  }else{
+    normalizeRecipeSchedulesState();
+    if(schedule) S.recipeSchedules[id]=normalizeRecipeSchedule(schedule);
+    else delete S.recipeSchedules[id];
+  }
+  save(); render(); showRecipe(id);
+  toast(schedule?"Programación guardada: regenera el plan en Nutrición para aplicarla"
+                :"Receta sin programar (automática)");
 }
 function showRecipeForm(r){
   const meals=recipeMealsOf(r);
@@ -600,6 +1199,7 @@ function showRecipeForm(r){
     <label>¿Para qué comida(s) del día sirve?</label>
     <div class="check-grid">${RECIPE_MEALS.map(m=>
       `<label class="check-item"><input type="checkbox" class="check" id="rf-meal-${m}" ${meals.includes(m)?"checked":""}> ${m}</label>`).join("")}</div>
+    ${scheduleFieldsHtml("rf",r.schedule)}
     <div class="grid2">
       <div><label>Tiempo (min, opcional)</label><input id="rf-minutes" type="number" inputmode="numeric" min="0" value="${r.minutes||""}"></div>
       <div><label>Foto (opcional)</label>
@@ -619,7 +1219,9 @@ function showRecipeForm(r){
       <div><label>Proteína (g)</label><input id="rf-protein" type="number" inputmode="decimal" min="0" value="${r.protein||""}"></div>
       <div><label>Hidratos (g)</label><input id="rf-carbs" type="number" inputmode="decimal" min="0" value="${r.carbs||""}"></div>
       <div><label>Grasa (g)</label><input id="rf-fat" type="number" inputmode="decimal" min="0" value="${r.fat||""}"></div>
+      <div><label>Fibra (g, opcional)</label><input id="rf-fiber" type="number" inputmode="decimal" min="0" value="${r.fiber===null||r.fiber===undefined?"":r.fiber}"></div>
     </div>
+    ${r.note?`<p class="small-text">ℹ️ ${esc(r.note)}</p>`:""}
     <div class="row" style="margin-top:10px;flex-wrap:wrap">
       <button class="secondary small" onclick="calcRecipeKcal()">Calcular kcal desde macros (4·P + 4·H + 9·G)</button>
     </div>
@@ -730,9 +1332,18 @@ function saveRecipeForm(){
     ingredients:recipeIngredientsFromForm(),
     instructions:$("#rf-instructions").value.trim(),
     kcal:v("rf-kcal"),protein:v("rf-protein"),carbs:v("rf-carbs"),fat:v("rf-fat"),
+    fiber:String(($("#rf-fiber")||{}).value||"").trim()===""?null:v("rf-fiber"),
+    schedule:readScheduleFromForm("rf"),
+    note:recipeEditor.note||"",macrosEstimated:recipeEditor.macrosEstimated===true,
     image:recipeEditor.photo||"",adaptedFrom:recipeEditor.adaptedFrom};
   if(!(draft.kcal>0)&&(draft.protein>0||draft.carbs>0||draft.fat>0))
     draft.kcal=kcalFromMacros(draft.protein,draft.carbs,draft.fat);
+  /* si ajusta unos macros que eran estimados, la nota de estimación sobra */
+  if(draft.macrosEstimated&&recipeEditor.origMacros&&
+     [draft.kcal,draft.protein,draft.carbs,draft.fat]
+       .some((x,i)=>Number(x)!==Number(recipeEditor.origMacros[i]))){
+    draft.macrosEstimated=false; draft.note="";
+  }
   const errors=validateRecipeDraft(draft);
   if(errors.length){ toast(errors[0]); return; }
   const now=new Date().toISOString();
@@ -765,10 +1376,13 @@ function deleteCustomRecipe(id){
   const inPlan=S.plan.days.some(d=>d.meals.some(m=>m.recipeId===id));
   if(!confirm(`¿Borrar tu receta «${r.name}»?${inPlan?" Está en el plan: esas comidas se sustituirán por otra receta de la misma comida.":""} No se puede deshacer.`)) return;
   S.customRecipes=S.customRecipes.filter(x=>x.id!==id);
+  if(S.recipeSchedules) delete S.recipeSchedules[id];
+  if(S.plan&&Array.isArray(S.plan.warnings))
+    S.plan.warnings=S.plan.warnings.filter(w=>w.recipeId!==id);
   let replaced=0;
   if(inPlan){
     replaced=replaceRecipeInPlan(S.plan.days,id,
-      slot=>{ const list=eligibleRecipes(slot); return list.length?list[0]:null; },
+      slot=>{ const list=autoRecipesForSlot(slot); return list.length?list[0]:null; },
       (m,rep)=>{ m.serving=servingFor(rep,m.slot); });
   }
   save(); refreshShoppingIfExists(); closeSheet(); render();
@@ -1011,7 +1625,7 @@ function viewPerfil(){
   ${healthSectionHtml()}
   ${stravaImportHtml("strava-file-perfil")}
   <div class="card"><h3>Copia de seguridad</h3>
-    <p class="small-text">Exporta un JSON con tu perfil, plan, recetas propias/adaptadas (con sus fotos), registros, foto, sesiones de running planificadas, carreras con sus recorridos y datos de salud importados. Guárdalo fuera del iPhone: si borras la app o los datos de Safari, esta copia es tu respaldo.</p>
+    <p class="small-text">Exporta un JSON con tu perfil, plan, recetas propias/adaptadas (con sus fotos, fibra y programación semanal), histórico calórico por días, registros, foto, sesiones de running planificadas, carreras con sus recorridos y datos de salud importados. Guárdalo fuera del iPhone: si borras la app o los datos de Safari, esta copia es tu respaldo. Si restauras una copia antigua sin histórico, el histórico actual de este móvil se conserva.</p>
     <div class="row" style="flex-wrap:wrap"><button class="secondary small" onclick="exportJSON()">Exportar copia JSON</button>
     <label style="margin:0;background:var(--card2);border:1px solid var(--border);border-radius:10px;padding:8px 12px;color:var(--text);font-weight:600;cursor:pointer">
       Importar copia<input type="file" accept="application/json,.json" hidden onchange="importJSON(this)"></label></div></div>
@@ -1019,7 +1633,7 @@ function viewPerfil(){
     <p class="small-text">Tus recorridos GPS se guardan <b>solo en este móvil</b> (localStorage), igual que el resto de tus datos: Björn Fit no tiene servidor ni cuentas y no sube tus carreras a ningún sitio. Lo único que se descarga de internet son las teselas del mapa de OpenStreetMap para dibujar el fondo; eso muestra a OpenStreetMap la zona aproximada del mapa que estás viendo (como cualquier web con mapa), pero no tu recorrido ni tu identidad. Ojo: la copia JSON exportada sí incluye tus carreras y recorridos, así que guárdala como un archivo privado.</p></div>
   <div class="card"><h3>Acerca de Björn Fit</h3>
     <img class="promo" src="assets/promo_bjorn_fit.webp" alt="Foto promocional de Björn Fit" loading="lazy">
-    <p class="small-text">Imagen promocional aportada por Ivan. Fotos de comidas y ejercicios generadas con IA a partir de fotos aportadas por Ivan; la técnica mostrada es orientativa y no sustituye instrucción profesional. Björn Fit PWA v0.6.2 · funciona sin conexión tras la primera carga (el mapa de running necesita conexión para descargar teselas de © OpenStreetMap contributors).</p></div>
+    <p class="small-text">Imagen promocional aportada por Ivan. Fotos de comidas y ejercicios generadas con IA a partir de fotos aportadas por Ivan; la técnica mostrada es orientativa y no sustituye instrucción profesional. Björn Fit PWA v0.6.3 · funciona sin conexión tras la primera carga (el mapa de running necesita conexión para descargar teselas de © OpenStreetMap contributors).</p></div>
   <button class="danger" style="width:100%" onclick="wipeData()">Borrar todos mis datos</button>`;
 }
 function saveProfile(){
@@ -1039,7 +1653,8 @@ function onPhoto(input){
 }
 function delPhoto(){ S.photo=null; save(); render(); }
 function exportJSON(){
-  const blob=new Blob([JSON.stringify({app:"BjornFitPWA",version:1,appVersion:"0.6.2",exportedAt:new Date().toISOString(),state:S},null,1)],{type:"application/json"});
+  refreshHistorySnapshot(); /* la copia lleva el snapshot de hoy al día */
+  const blob=new Blob([JSON.stringify({app:"BjornFitPWA",version:1,appVersion:"0.6.3",exportedAt:new Date().toISOString(),state:S},null,1)],{type:"application/json"});
   const a=document.createElement("a"); a.href=URL.createObjectURL(blob);
   a.download="bjornfit-copia-"+todayStr()+".json"; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),4000);
 }
@@ -1049,19 +1664,28 @@ function importJSON(input){
     try{ const data=JSON.parse(t), st=data.state||data;
       if(!st.profile) throw 0;
       if(runRec){ stopRunWatch(); stopRunTimer(); releaseRunWakeLock(); runRec=null; clearRunDraft(); }
+      /* Copia antigua sin histórico (ni programación de predefinidas): se
+         conserva lo que ya hay en este móvil, no se borra. */
+      const prevHistory=S.history, prevSchedules=S.recipeSchedules;
       S=Object.assign(defaultState(),st); S.profile=Object.assign(defaultState().profile,st.profile);
+      if(!st.history) S.history=prevHistory;
+      if(!st.recipeSchedules) S.recipeSchedules=prevSchedules;
       normalizeRecipesState();
       normalizeRunningState();
       normalizeHealthState();
+      normalizeRecipeSchedulesState();
+      normalizeHistoryState();
+      ensureSeededIvanRecipes(); /* copia anterior a v0.6.3: siembra una vez */
       S.onboarded=true; save(); render(); toast("Copia restaurada");
     }catch(e){ toast("Ese archivo no es una copia válida de Björn Fit"); }
   });
 }
 function wipeData(){
-  if(confirm("¿Borrar perfil, plan, recetas propias/adaptadas, registros, sesiones, carreras con sus recorridos, datos de salud y foto de este iPhone? No se puede deshacer.")){
+  if(confirm("¿Borrar perfil, plan, recetas propias/adaptadas, histórico calórico, registros, sesiones, carreras con sus recorridos, datos de salud y foto de este iPhone? No se puede deshacer.")){
     if(runRec){ stopRunWatch(); stopRunTimer(); releaseRunWakeLock(); runRec=null; }
     clearRunDraft();
-    localStorage.removeItem(LS_KEY); S=defaultState(); tab="hoy"; render();
+    localStorage.removeItem(LS_KEY); S=defaultState();
+    ensureSeededIvanRecipes(); tab="hoy"; render();
   }
 }
 function viewOnboarding(){
@@ -2550,6 +3174,7 @@ function healthSectionHtml(){
 const TABS=[["hoy","🏠","Hoy"],["nutricion","🥗","Nutrición"],["recetas","📖","Recetas"],["entreno","🏋️","Entreno"],["progreso","📈","Progreso"],["perfil","👤","Perfil"]];
 function render(){
   ensurePlan();
+  refreshHistorySnapshot(); /* snapshot de hoy al usar la app / cambiar datos */
   const views={hoy:viewHoy,nutricion:viewNutricion,recetas:viewRecetas,entreno:viewEntreno,progreso:viewProgreso,perfil:viewPerfil};
   $("#app").innerHTML = S.onboarded
     ? `<main>${views[tab]()}</main><nav id="tabs">${TABS.map(([id,ic,l])=>
@@ -2618,6 +3243,7 @@ document.addEventListener("keydown",ev=>{ if(ev.key==="Escape"&&!$("#viewer").hi
 })();
 
 const runDraftRecovered=loadRunDraft();
+ensureSeededIvanRecipes();
 render();
 if(runDraftRecovered) setTimeout(()=>toast("🏃 Grabación de carrera recuperada en pausa: mírala en Entreno"),2300);
 if("serviceWorker" in navigator){

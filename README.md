@@ -1,10 +1,36 @@
-# Björn Fit PWA v0.6.2 (iPhone, coste cero)
+# Björn Fit PWA v0.6.3 (iPhone, coste cero)
 
 PWA estática sin cuentas ni servidor: HTML/CSS/JS vanilla, datos en `localStorage`
 del propio iPhone. Incluye Hoy, Nutrición (plan semanal y lista de la compra),
 Recetas, Entreno (días editables, biblioteca de 26 ejercicios, sesión guiada con
 temporizador), Progreso y Perfil (foto local, modelo masculino/femenino,
-exportar/importar copia JSON). v0.6.2: editor de recetas con ingredientes como filas editables
+exportar/importar copia JSON). v0.6.3: tarjeta «Balance calórico del día»
+en Hoy bajo «Calorías gastadas» (consumidas registradas − gastadas hasta
+ahora, comparación con el objetivo y restante, proyección a día completo
+suponiendo comer hasta el objetivo —o lo ya consumido si se superó— frente
+al gasto estimado del día completo; signo/color déficit/superávit y nota de
+estimación); histórico persistente por día en `localStorage`
+(`S.history[fecha]`: objetivo, consumidas, gastadas con desglose
+basal/fuerza/running/otra actividad, balance y peso si existe; hoy se
+actualiza al usar la app y al cambiar datos, al pasar de día se cierra con
+el basal completo y queda congelado; consulta con selector de fecha, lista
+de 30 días con «sin datos» y totales/medias de 7 y 30 días sobre días con
+registro; viaja en la copia JSON y una copia antigua sin histórico restaura
+sin borrar el actual); programación semanal de recetas desde la ficha
+(«Programar») y el editor (sin programar = automática como antes, N días
+por semana 1-7 repartidos sin seguidos si es posible, o días concretos
+L-D; se aplica al generar/regenerar el plan, las programadas no salen por
+azar fuera de sus días, choque en la misma comida/día con prioridad de días
+concretos y orden alfabético y aviso en Nutrición, cambio manual siempre
+posible; la de las predefinidas vive en `S.recipeSchedules` y la de las
+propias en `recipe.schedule`); campo fibra opcional en recetas (ficha,
+editor, selector y copia JSON; recetas antiguas sin fibra restauran igual);
+y dos recetas de Ivan sembradas una sola vez con flag
+(`seededIvanRecipesV063`, IDs `ivan-tortita-avena` e `ivan-batido-proteina`,
+desayuno y snack todos los días, editables/adaptables/borrables sin que la
+siembra las resucite ni pise ediciones; el batido lleva macros estimadas
+editables con nota en la ficha). Service worker `bjornfit-v0.6.3`.
+v0.6.2: editor de recetas con ingredientes como filas editables
 (cantidad + nombre, añadir/quitar/reordenar con ↑/↓; se guardan como las
 mismas líneas de siempre, sin romper la lista de la compra ni recetas
 antiguas); detalle de carrera al tocarla en el historial (mapa OSM, fecha/
@@ -57,10 +83,17 @@ python3 -m http.server 8080
 
 El service worker solo funciona en `localhost` o HTTPS.
 
+Tests Node (lógica real con stubs de DOM/localStorage):
+
+```bash
+node ~/workspace/fitness-app/tools/test-pwa-recipes-v0.6.1.js  # 53 comprobaciones
+node ~/workspace/fitness-app/tools/test-pwa-v0.6.3.js          # 73 comprobaciones
+```
+
 ## Desplegar gratis (elegir uno, no hecho aún)
 
 **Cloudflare Pages (recomendado):** cuenta gratuita → Workers & Pages → Create →
-Pages → Upload assets → subir el contenido de esta carpeta (o `BjornFit-PWA-v0.6.2.zip`
+Pages → Upload assets → subir el contenido de esta carpeta (o `BjornFit-PWA-v0.6.3.zip`
 descomprimido). Queda en `https://<proyecto>.pages.dev` con HTTPS, necesario para
 instalar la PWA y para el modo offline.
 
