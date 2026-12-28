@@ -1,10 +1,17 @@
-# Björn Fit PWA v0.5.1 (iPhone, coste cero)
+# Björn Fit PWA v0.6.0 (iPhone, coste cero)
 
 PWA estática sin cuentas ni servidor: HTML/CSS/JS vanilla, datos en `localStorage`
 del propio iPhone. Incluye Hoy, Nutrición (plan semanal, recetas, lista de la
 compra), Entreno (días editables, biblioteca de 26 ejercicios, sesión guiada con
 temporizador), Progreso y Perfil (foto local, modelo masculino/femenino,
-exportar/importar copia JSON). v0.5.1: sesiones de running con GPS integradas en el plan semanal junto al gym (día de la semana + objetivo opcional en km/min), grabación con mapa OpenStreetMap en canvas propio (© OpenStreetMap contributors; teselas sin precachear, caché HTTP normal), distancia/tiempo/ritmo medio y actual, pausa/reanudar, historial con mapa del recorrido y km de la semana en Progreso, registro manual si no hay GPS y nota de privacidad en Perfil. Los recorridos viven solo en el móvil; la copia JSON los incluye. v0.5: splash con la imagen promocional ~2 s al cargar (tocar para saltar) y visor a pantalla completa al tocar cualquier foto de ejercicio (pinza/doble toque para ampliar, X o toque para cerrar).
+exportar/importar copia JSON). v0.5.1: sesiones de running con GPS integradas en el plan semanal junto al gym (día de la semana + objetivo opcional en km/min), grabación con mapa OpenStreetMap en canvas propio (© OpenStreetMap contributors; teselas sin precachear, caché HTTP normal), distancia/tiempo/ritmo medio y actual, pausa/reanudar, historial con mapa del recorrido y km de la semana en Progreso, registro manual si no hay GPS y nota de privacidad en Perfil. Los recorridos viven solo en el móvil; la copia JSON los incluye. v0.6.0: salud desde Apple Salud mediante archivo JSON/CSV generado por un
+Atajo de iOS (iOS no deja a una PWA leer HealthKit directamente): importación
+en Perfil → Salud con instrucciones paso a paso para crear el atajo, fusión
+sin duplicar por fecha/tipo, tarjeta de salud en Hoy y Perfil (pasos, sueño,
+FC en reposo/reciente, calorías activas, peso) y datos incluidos en la copia
+JSON. Formato documentado en `salud-ejemplo.json`; también acepta CSV con
+cabeceras equivalentes (fecha,pasos,suenoHoras,fcReposo,caloriasActivas,peso).
+v0.5: splash con la imagen promocional ~2 s al cargar (tocar para saltar) y visor a pantalla completa al tocar cualquier foto de ejercicio (pinza/doble toque para ampliar, X o toque para cerrar).
 
 ## Probar en local
 
@@ -19,7 +26,7 @@ El service worker solo funciona en `localhost` o HTTPS.
 ## Desplegar gratis (elegir uno, no hecho aún)
 
 **Cloudflare Pages (recomendado):** cuenta gratuita → Workers & Pages → Create →
-Pages → Upload assets → subir el contenido de esta carpeta (o `BjornFit-PWA-v0.5.1.zip`
+Pages → Upload assets → subir el contenido de esta carpeta (o `BjornFit-PWA-v0.6.0.zip`
 descomprimido). Queda en `https://<proyecto>.pages.dev` con HTTPS, necesario para
 instalar la PWA y para el modo offline.
 
@@ -44,7 +51,7 @@ Ninguna de las dos opciones requiere tarjeta para este uso estático básico
 - iOS puede borrar datos de sitios web poco usados; al estar añadida a pantalla
   de inicio el riesgo baja, pero la copia JSON sigue siendo el respaldo real.
 - Sin notificaciones push fiables como una app nativa (iOS las permite solo en
-  PWAs instaladas y con limitaciones), sin acceso a Salud/HealthKit ni al Apple Watch.
+  PWAs instaladas y con limitaciones), sin acceso directo a Salud/HealthKit ni al Apple Watch (v0.6.0 importa desde Salud con un Atajo de iOS).
 - La cámara/galería funciona mediante el selector del sistema al subir la foto.
 - **Running con GPS (v0.5.1): en iPhone hay que mantener Björn Fit abierta en
   pantalla durante la grabación.** Si se bloquea el móvil o se cambia de app,

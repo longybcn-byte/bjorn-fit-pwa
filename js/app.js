@@ -1,5 +1,5 @@
 "use strict";
-/* Björn Fit PWA v0.5.1 — datos locales en este dispositivo, sin cuentas ni servidor. */
+/* Björn Fit PWA v0.6.0 — datos locales en este dispositivo, sin cuentas ni servidor. */
 const {recipes: RECIPES, exercises: EXERCISES} = window.BF_DATA;
 const recipeById = id => RECIPES.find(r => r.id === id);
 const exerciseById = id => EXERCISES.find(e => e.id === id);
@@ -28,13 +28,14 @@ function defaultWorkoutDays(){
 function defaultState(){
   return {version:1,onboarded:false,
     profile:{name:"",sex:"female",age:35,height:165,weight:65,activity:1.55,adjust:-10,protein:2.0,fat:0.8,diet:"omnivora",avoid:"",meals:4,model:"female"},
-    photo:null,plan:null,foodLog:[],shopping:[],workoutDays:defaultWorkoutDays(),sessions:[],weights:[],activeSession:null,runPlans:[],runs:[]};
+    photo:null,plan:null,foodLog:[],shopping:[],workoutDays:defaultWorkoutDays(),sessions:[],weights:[],activeSession:null,runPlans:[],runs:[],health:{days:{},workouts:[],lastSync:null,source:""}};
 }
 let S;
 try{ S = Object.assign(defaultState(), JSON.parse(localStorage.getItem(LS_KEY)||"null")||{}); }
 catch(e){ S = defaultState(); }
 S.profile = Object.assign(defaultState().profile, S.profile||{});
 normalizeRunningState();
+normalizeHealthState();
 function save(){ try{ localStorage.setItem(LS_KEY, JSON.stringify(S)); }catch(e){ toast("No se pudo guardar: almacenamiento lleno. Exporta una copia."); } }
 
 /* Harris-Benedict revisada (Roza y Shizgal, 1984), igual que la app Android */
@@ -208,6 +209,7 @@ function viewHoy(){
     ${macroChips({kcal:c.kcal,protein:c.protein,carbs:c.carbs,fat:c.fat})}
     <p class="small-text">Objetivo: proteína ${fmt(n.protein)} g · hidratos ${fmt(n.carbs)} g · grasa ${fmt(n.fat)} g</p></div>
   <div class="info">💬 <b>Coach:</b> ${esc(coachTip())}</div>
+  ${healthCardHtml()}
   <h2>Comidas de hoy</h2>
   ${day?day.meals.map((m,i)=>mealCard(m,day.date,i,true)).join(""):"<p>Sin plan.</p>"}
   <div class="card"><h3>Añadir comida manual</h3>
@@ -487,8 +489,9 @@ function viewPerfil(){
   <div class="card">${profileForm()}
     <button style="width:100%;margin-top:16px" onclick="saveProfile()">Guardar y recalcular plan</button></div>
   ${calcCard()}
+  ${healthSectionHtml()}
   <div class="card"><h3>Copia de seguridad</h3>
-    <p class="small-text">Exporta un JSON con tu perfil, plan, registros, foto, sesiones de running planificadas y carreras con sus recorridos. Guárdalo fuera del iPhone: si borras la app o los datos de Safari, esta copia es tu respaldo.</p>
+    <p class="small-text">Exporta un JSON con tu perfil, plan, registros, foto, sesiones de running planificadas, carreras con sus recorridos y datos de salud importados. Guárdalo fuera del iPhone: si borras la app o los datos de Safari, esta copia es tu respaldo.</p>
     <div class="row" style="flex-wrap:wrap"><button class="secondary small" onclick="exportJSON()">Exportar copia JSON</button>
     <label style="margin:0;background:var(--card2);border:1px solid var(--border);border-radius:10px;padding:8px 12px;color:var(--text);font-weight:600;cursor:pointer">
       Importar copia<input type="file" accept="application/json,.json" hidden onchange="importJSON(this)"></label></div></div>
@@ -496,7 +499,7 @@ function viewPerfil(){
     <p class="small-text">Tus recorridos GPS se guardan <b>solo en este móvil</b> (localStorage), igual que el resto de tus datos: Björn Fit no tiene servidor ni cuentas y no sube tus carreras a ningún sitio. Lo único que se descarga de internet son las teselas del mapa de OpenStreetMap para dibujar el fondo; eso muestra a OpenStreetMap la zona aproximada del mapa que estás viendo (como cualquier web con mapa), pero no tu recorrido ni tu identidad. Ojo: la copia JSON exportada sí incluye tus carreras y recorridos, así que guárdala como un archivo privado.</p></div>
   <div class="card"><h3>Acerca de Björn Fit</h3>
     <img class="promo" src="assets/promo_bjorn_fit.webp" alt="Foto promocional de Björn Fit" loading="lazy">
-    <p class="small-text">Imagen promocional aportada por Ivan. Fotos de comidas y ejercicios generadas con IA a partir de fotos aportadas por Ivan; la técnica mostrada es orientativa y no sustituye instrucción profesional. Björn Fit PWA v0.5.1 · funciona sin conexión tras la primera carga (el mapa de running necesita conexión para descargar teselas de © OpenStreetMap contributors).</p></div>
+    <p class="small-text">Imagen promocional aportada por Ivan. Fotos de comidas y ejercicios generadas con IA a partir de fotos aportadas por Ivan; la técnica mostrada es orientativa y no sustituye instrucción profesional. Björn Fit PWA v0.6.0 · funciona sin conexión tras la primera carga (el mapa de running necesita conexión para descargar teselas de © OpenStreetMap contributors).</p></div>
   <button class="danger" style="width:100%" onclick="wipeData()">Borrar todos mis datos</button>`;
 }
 function saveProfile(){
@@ -528,12 +531,13 @@ function importJSON(input){
       if(runRec){ stopRunWatch(); stopRunTimer(); releaseRunWakeLock(); runRec=null; clearRunDraft(); }
       S=Object.assign(defaultState(),st); S.profile=Object.assign(defaultState().profile,st.profile);
       normalizeRunningState();
+      normalizeHealthState();
       S.onboarded=true; save(); render(); toast("Copia restaurada");
     }catch(e){ toast("Ese archivo no es una copia válida de Björn Fit"); }
   });
 }
 function wipeData(){
-  if(confirm("¿Borrar perfil, plan, registros, sesiones, carreras con sus recorridos y foto de este iPhone? No se puede deshacer.")){
+  if(confirm("¿Borrar perfil, plan, registros, sesiones, carreras con sus recorridos, datos de salud y foto de este iPhone? No se puede deshacer.")){
     if(runRec){ stopRunWatch(); stopRunTimer(); releaseRunWakeLock(); runRec=null; }
     clearRunDraft();
     localStorage.removeItem(LS_KEY); S=defaultState(); tab="hoy"; render();
@@ -1141,6 +1145,250 @@ window.addEventListener("resize",()=>{
   clearTimeout(runResizeT);
   runResizeT=setTimeout(()=>{ drawRunMap(); drawRunDetailMap(); },200);
 });
+
+/* ================= v0.6.0: salud desde Apple Salud (Atajo de iOS) =================
+   iOS no permite a una PWA leer Apple Salud directamente (HealthKit es solo
+   para apps nativas), así que los datos llegan en un archivo JSON o CSV que
+   genera un Atajo de iOS. Todo se guarda en este iPhone (localStorage),
+   igual que el resto; la copia JSON de seguridad incluye estos datos. */
+/* HEALTH-PURE-START: funciones puras (sin DOM) probadas en Node extrayendo este bloque */
+const HEALTH_DAY_ALIASES={
+  date:["date","fecha","day","dia"],
+  steps:["steps","pasos","stepCount"],
+  sleepMinutes:["sleepMinutes","suenoMinutos","sleep_minutes"],
+  sleepHours:["sleepHours","suenoHoras","sleep_hours","horasSueno","horasDeSueno"],
+  restingHeartRate:["restingHeartRate","fcReposo","heartRate","frecuenciaCardiaca","fc","ppm","resting_heart_rate"],
+  activeKcal:["activeKcal","caloriasActivas","activeCalories","energiaActiva","activeEnergy","kcalActivas","active_kcal"],
+  weightKg:["weightKg","peso","weight","pesoKg","weight_kg"]
+};
+const HEALTH_WORKOUT_ALIASES={
+  id:["id","clientId","identificador"],
+  date:["date","fecha","day","dia"],
+  type:["type","tipo","workoutType","actividad"],
+  title:["title","titulo","name","nombre"],
+  start:["start","inicio","startTime","horaInicio"],
+  durationMinutes:["durationMinutes","duracionMinutos","duration","duracion","minutos"],
+  distanceKm:["distanceKm","distanciaKm","distance","distancia"],
+  activeKcal:["activeKcal","caloriasActivas","activeCalories","kcal","calorias"]
+};
+function healthNum(v){
+  if(v===null||v===undefined||v==="") return null;
+  if(typeof v==="number") return isFinite(v)?v:null;
+  let s=String(v).trim().replace(/\s/g,"");
+  if(/^-?\d{1,3}(\.\d{3})+(,\d+)?$/.test(s)) s=s.replace(/\./g,""); /* miles en español: 9.100 */
+  const n=parseFloat(s.replace(",",".").replace(/[^0-9.\-]/g,""));
+  return isFinite(n)?n:null;
+}
+function healthDate(v){
+  if(!v) return null;
+  const s=String(v).trim();
+  let m=s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if(m) return m[1]+"-"+m[2]+"-"+m[3];
+  m=s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
+  if(m) return m[3]+"-"+m[2].padStart(2,"0")+"-"+m[1].padStart(2,"0");
+  return null;
+}
+function healthPick(obj,aliases){
+  for(const k of aliases){ if(obj[k]!==undefined&&obj[k]!==null&&obj[k]!=="") return obj[k]; }
+  const lower={}; Object.keys(obj).forEach(k=>{lower[k.toLowerCase()]=obj[k];});
+  for(const k of aliases){ const v=lower[k.toLowerCase()]; if(v!==undefined&&v!==null&&v!=="") return v; }
+  return null;
+}
+function normalizeHealthDay(raw,source){
+  if(!raw||typeof raw!=="object") return null;
+  const date=healthDate(healthPick(raw,HEALTH_DAY_ALIASES.date));
+  if(!date) return null;
+  let sleepMinutes=healthNum(healthPick(raw,HEALTH_DAY_ALIASES.sleepMinutes));
+  const sleepHours=healthNum(healthPick(raw,HEALTH_DAY_ALIASES.sleepHours));
+  if(sleepMinutes===null&&sleepHours!==null) sleepMinutes=Math.round(sleepHours*60);
+  const day={date,
+    steps:healthNum(healthPick(raw,HEALTH_DAY_ALIASES.steps)),
+    sleepMinutes,
+    restingHeartRate:healthNum(healthPick(raw,HEALTH_DAY_ALIASES.restingHeartRate)),
+    activeKcal:healthNum(healthPick(raw,HEALTH_DAY_ALIASES.activeKcal)),
+    weightKg:healthNum(healthPick(raw,HEALTH_DAY_ALIASES.weightKg)),
+    source:source||"Apple Salud",updatedAt:new Date().toISOString()};
+  if(day.steps!==null) day.steps=Math.round(day.steps);
+  if(day.sleepMinutes!==null) day.sleepMinutes=Math.round(day.sleepMinutes);
+  return day;
+}
+function normalizeHealthWorkout(raw,source){
+  if(!raw||typeof raw!=="object") return null;
+  const date=healthDate(healthPick(raw,HEALTH_WORKOUT_ALIASES.date))||
+    healthDate(healthPick(raw,HEALTH_WORKOUT_ALIASES.start));
+  const type=healthPick(raw,HEALTH_WORKOUT_ALIASES.type);
+  if(!date||!type) return null;
+  return {id:String(healthPick(raw,HEALTH_WORKOUT_ALIASES.id)||""),
+    date,type:String(type),
+    title:String(healthPick(raw,HEALTH_WORKOUT_ALIASES.title)||""),
+    start:String(healthPick(raw,HEALTH_WORKOUT_ALIASES.start)||""),
+    durationMinutes:healthNum(healthPick(raw,HEALTH_WORKOUT_ALIASES.durationMinutes))||0,
+    distanceKm:healthNum(healthPick(raw,HEALTH_WORKOUT_ALIASES.distanceKm)),
+    activeKcal:healthNum(healthPick(raw,HEALTH_WORKOUT_ALIASES.activeKcal)),
+    source:source||"Apple Salud"};
+}
+function parseHealthCsv(text,source){
+  const lines=text.split(/\r?\n/).filter(l=>l.trim());
+  if(lines.length<2) return {days:[],workouts:[]};
+  const delim=lines[0].includes(";")?";":",";
+  const headers=lines[0].split(delim).map(h=>h.trim().replace(/^"|"$/g,""));
+  const days=[],workouts=[];
+  for(const line of lines.slice(1)){
+    const cells=line.split(delim).map(c=>c.trim().replace(/^"|"$/g,""));
+    const obj={}; headers.forEach((h,i)=>{obj[h]=cells[i];});
+    const day=normalizeHealthDay(obj,source); if(day) days.push(day);
+    const w=normalizeHealthWorkout(obj,source); if(w) workouts.push(w);
+  }
+  return {days,workouts};
+}
+/* Acepta el JSON documentado de Björn Fit, variantes tolerantes y CSV.
+   Formato recomendado:
+   {"app":"BjornFitHealth","version":1,"exportedAt":"…",
+    "days":[{"date":"2026-12-28","steps":8432,"sleepHours":7.4,
+             "restingHeartRate":58,"activeKcal":512,"weightKg":64.8}],
+    "workouts":[{"date":"2026-12-28","type":"running","durationMinutes":32,
+                 "distanceKm":5.4,"activeKcal":340}]} */
+function parseHealthImport(text){
+  const t=String(text||"").trim();
+  if(!t) throw new Error("Archivo vacío");
+  if(t[0]==="{"||t[0]==="["){
+    const data=JSON.parse(t);
+    const root=Array.isArray(data)?{days:data}:(data.health||data.salud||data);
+    const source=root.source||"Apple Salud";
+    const rawDays=root.days||root.dias||(root.date||root.fecha?[root]:[]);
+    const rawWorkouts=root.workouts||root.entrenamientos||[];
+    return {days:rawDays.map(d=>normalizeHealthDay(d,source)).filter(Boolean),
+            workouts:rawWorkouts.map(w=>normalizeHealthWorkout(w,source)).filter(Boolean)};
+  }
+  return parseHealthCsv(t,"Apple Salud");
+}
+function healthWorkoutKey(w){
+  return w.id?("id:"+w.id):("auto:"+w.date+"|"+String(w.type).toLowerCase()+"|"+(w.start||"")+"|"+w.durationMinutes);
+}
+/* Fusión sin duplicar: días por fecha campo a campo (el entrante no nulo
+   gana) y entrenamientos por id o fecha+tipo+inicio+duración. */
+function mergeHealthData(existing,incoming){
+  const days={};
+  Object.values(existing.days||{}).forEach(d=>{days[d.date]={...d};});
+  let newDays=0;
+  (incoming.days||[]).forEach(d=>{
+    if(!days[d.date]){days[d.date]={...d};newDays++;}
+    else{
+      const cur=days[d.date];
+      ["steps","sleepMinutes","restingHeartRate","activeKcal","weightKg"].forEach(k=>{
+        if(d[k]!==null&&d[k]!==undefined) cur[k]=d[k];
+      });
+      cur.source=d.source||cur.source; cur.updatedAt=d.updatedAt||cur.updatedAt;
+    }
+  });
+  const byKey=new Map();
+  (existing.workouts||[]).forEach(w=>byKey.set(healthWorkoutKey(w),{...w}));
+  let newWorkouts=0;
+  (incoming.workouts||[]).forEach(w=>{
+    const k=healthWorkoutKey(w);
+    if(!byKey.has(k)){byKey.set(k,{...w});newWorkouts++;}
+    else{
+      const cur=byKey.get(k);
+      if(w.title) cur.title=w.title;
+      if(w.distanceKm!==null&&w.distanceKm!==undefined) cur.distanceKm=w.distanceKm;
+      if(w.activeKcal!==null&&w.activeKcal!==undefined) cur.activeKcal=w.activeKcal;
+    }
+  });
+  const workouts=[...byKey.values()].sort((a,b)=>a.date.localeCompare(b.date)||String(a.start).localeCompare(String(b.start)));
+  return {days,workouts,newDays,newWorkouts};
+}
+/* HEALTH-PURE-END */
+function normalizeHealthState(){
+  if(!S.health||typeof S.health!=="object") S.health={days:{},workouts:[],lastSync:null,source:""};
+  if(!S.health.days||typeof S.health.days!=="object"||Array.isArray(S.health.days)){
+    const days={};
+    (Array.isArray(S.health.days)?S.health.days:[]).forEach(d=>{if(d&&d.date)days[d.date]=d;});
+    S.health.days=days;
+  }
+  if(!Array.isArray(S.health.workouts)) S.health.workouts=[];
+  if(!("lastSync" in S.health)) S.health.lastSync=null;
+}
+function healthDaysSorted(){
+  normalizeHealthState();
+  return Object.values(S.health.days).sort((a,b)=>a.date.localeCompare(b.date));
+}
+function healthCardHtml(){
+  const days=healthDaysSorted();
+  if(!days.length) return "";
+  const today=todayStr();
+  const day=days.find(d=>d.date===today)||days[days.length-1];
+  const isToday=day.date===today;
+  const rows=[];
+  if(day.steps!==null&&day.steps!==undefined) rows.push(["👣 Pasos"+(isToday?" hoy":""),fmt(day.steps)]);
+  if(day.sleepMinutes) rows.push(["😴 Sueño anoche",Math.floor(day.sleepMinutes/60)+" h "+String(day.sleepMinutes%60).padStart(2,"0")+" min"]);
+  if(day.restingHeartRate) rows.push(["❤️ FC en reposo/reciente",fmt(day.restingHeartRate)+" ppm"]);
+  if(day.activeKcal!==null&&day.activeKcal!==undefined) rows.push(["🔥 Calorías activas"+(isToday?" hoy":""),fmt(day.activeKcal)+" kcal"]);
+  if(day.weightKg) rows.push(["⚖️ Peso",fmt(day.weightKg,1)+" kg"]);
+  const week=days.filter(d=>d.steps!==null&&d.steps!==undefined).slice(-7);
+  const lastSync=S.health.lastSync?new Date(S.health.lastSync):null;
+  return `<div class="card"><h3>❤️ Salud</h3>
+    ${isToday?"":`<p class="small-text">Últimos datos: ${dayLabel(day.date)}</p>`}
+    ${rows.length?rows.map(([l,v])=>`<div class="row" style="justify-content:space-between;margin:4px 0"><span>${l}</span><b>${v}</b></div>`).join(""):'<p class="small-text">Aún no hay datos de salud que mostrar.</p>'}
+    ${week.length>1?`<p class="small-text">Pasos últimos días: ${week.map(d=>dayLabel(d.date)+" "+fmt(d.steps)).join(" · ")}</p>`:""}
+    ${lastSync?`<p class="small-text">Última importación: ${lastSync.toLocaleDateString("es-ES",{day:"numeric",month:"short"})}, ${lastSync.toLocaleTimeString("es-ES",{hour:"2-digit",minute:"2-digit"})} · ${esc(day.source||"Apple Salud")}</p>`:""}
+  </div>`;
+}
+function importHealthFile(input){
+  const file=input.files&&input.files[0]; if(!file) return;
+  file.text().then(t=>{
+    try{
+      const incoming=parseHealthImport(t);
+      if(!incoming.days.length&&!incoming.workouts.length) throw new Error("sin datos");
+      normalizeHealthState();
+      const merged=mergeHealthData(S.health,incoming);
+      S.health.days=merged.days; S.health.workouts=merged.workouts;
+      S.health.lastSync=new Date().toISOString(); S.health.source="Apple Salud";
+      /* Peso importado -> perfil si es el más reciente */
+      const withWeight=healthDaysSorted().filter(d=>d.weightKg);
+      if(withWeight.length){
+        const last=withWeight[withWeight.length-1];
+        const lastWeightDate=S.weights.length?[...S.weights].sort((a,b)=>a.date.localeCompare(b.date)).pop().date:null;
+        if(last.weightKg>=25&&last.weightKg<=400&&(!lastWeightDate||last.date>=lastWeightDate)){
+          S.profile.weight=last.weightKg;
+          S.weights=S.weights.filter(w=>w.date!==last.date);
+          S.weights.push({date:last.date,kg:last.weightKg});
+        }
+      }
+      save(); render();
+      toast("Salud importada: "+incoming.days.length+" día(s), "+incoming.workouts.length+" entrenamiento(s) 💚");
+    }catch(e){ toast("Ese archivo no parece de salud de Björn Fit (JSON o CSV)"); }
+    input.value="";
+  });
+}
+function healthSectionHtml(){
+  const days=healthDaysSorted();
+  return `<div class="card"><h3>❤️ Salud · Apple Salud</h3>
+    <p class="small-text">iOS no permite a una web/PWA leer Apple Salud directamente (eso solo pueden hacerlo las apps nativas), así que Björn Fit importa tus datos desde un archivo que genera un <b>Atajo de iOS</b>. Todo queda guardado solo en este iPhone, sin cuentas ni nube.</p>
+    ${days.length?healthCardHtml():'<p class="small-text">Todavía no has importado datos de salud.</p>'}
+    <div class="row" style="flex-wrap:wrap">
+      <label style="margin:0;background:var(--accent);border-radius:12px;padding:11px 16px;color:#fff;font-weight:600;cursor:pointer">
+        Importar desde Apple Salud<input type="file" accept="application/json,.json,.csv,text/csv,text/plain" hidden onchange="importHealthFile(this)"></label>
+      <a href="salud-ejemplo.json" download style="color:var(--accent2);font-weight:600">Ver archivo de ejemplo</a>
+    </div>
+    <details style="margin-top:12px"><summary style="font-weight:600;cursor:pointer">Cómo crear el Atajo en tu iPhone (una sola vez, 5 minutos)</summary>
+    <ol class="small-text" style="line-height:1.55">
+      <li>Abre la app <b>Atajos</b> y toca <b>+</b> para crear uno nuevo. Llámalo <b>«Björn Fit Salud»</b>.</li>
+      <li>Añade la acción <b>«Buscar muestras de salud»</b>: tipo <b>Pasos</b>, fecha de inicio <b>hoy</b>. Después añade <b>«Calcular estadísticas»</b> con <b>Suma</b> sobre esas muestras y guarda el resultado con <b>«Definir variable»</b> llamada <b>Pasos</b>.</li>
+      <li>Repite con <b>Energía activa</b> de hoy (suma → variable <b>CaloriasActivas</b>).</li>
+      <li>Para el <b>peso</b>: «Buscar muestras de salud» tipo <b>Peso</b>, orden <b>fecha descendente</b>, límite <b>1</b>; guarda el valor en la variable <b>Peso</b>.</li>
+      <li>Para la <b>frecuencia cardíaca en reposo</b>: igual que el peso, tipo <b>Frecuencia cardíaca en reposo</b>, la más reciente → variable <b>FCReposo</b>.</li>
+      <li>Para el <b>sueño</b>: «Buscar muestras de salud» tipo <b>Análisis del sueño</b> de anoche y suma su duración en horas → variable <b>SuenoHoras</b>. Si te resulta complicado, puedes dejarlo fuera: Björn Fit acepta los datos que haya.</li>
+      <li>Añade la acción <b>«Texto»</b> y pega esta plantilla, sustituyendo cada hueco por su variable (toca donde va el número y elige la variable en la barra de encima del teclado):<br>
+      <code style="display:block;white-space:pre-wrap;background:var(--card2);border:1px solid var(--border);border-radius:10px;padding:10px;margin:8px 0;color:var(--text)">{"app":"BjornFitHealth","version":1,"days":[{"date":"FECHA-DE-HOY","steps":Pasos,"sleepHours":SuenoHoras,"restingHeartRate":FCReposo,"activeKcal":CaloriasActivas,"weightKg":Peso}]}</code>
+      Para la fecha, inserta la variable <b>Fecha actual</b> con formato <b>yyyy-MM-dd</b> (toca la variable insertada y elige «Formato de fecha» → personalizado).</li>
+      <li>Añade <b>«Guardar archivo»</b> con ese texto, nombre <b>bjornfit-salud.json</b>, en <b>Archivos → En mi iPhone</b> (o iCloud Drive). Desactiva «Preguntar dónde guardar» si quieres que sea automático.</li>
+      <li>La primera vez que lo ejecutes, iOS te pedirá permiso para leer cada tipo de dato de Salud: acepta los que quieras compartir.</li>
+      <li>Para usarlo: ejecuta el atajo (puedes añadirlo a la pantalla de inicio o automatizarlo cada mañana en Atajos → Automatización), abre Björn Fit → <b>Perfil → Importar desde Apple Salud</b> y elige <b>bjornfit-salud.json</b>. Importar el mismo archivo dos veces no duplica nada.</li>
+    </ol>
+    <p class="small-text">También se acepta un CSV con cabeceras equivalentes (fecha,pasos,suenoHoras,fcReposo,caloriasActivas,peso) por si te resulta más fácil generarlo de otra forma.</p>
+    </details>
+  </div>`;
+}
 
 const TABS=[["hoy","🏠","Hoy"],["nutricion","🥗","Nutrición"],["entreno","🏋️","Entreno"],["progreso","📈","Progreso"],["perfil","👤","Perfil"]];
 function render(){
