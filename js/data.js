@@ -484,6 +484,239 @@ window.BF_DATA={
    ],
    "instructions": "Tritura o agita hasta disolver.",
    "image": "assets/meals/meal_sna_04.webp"
+  },
+  {
+   "id": "v064-salmon-plancha",
+   "name": "Salmón a la plancha con patata y verduras",
+   "meal": "Comida",
+   "meals": [
+    "Comida",
+    "Cena"
+   ],
+   "tags": [
+    "pescetariana",
+    "pescado",
+    "sin_gluten",
+    "sin_lactosa"
+   ],
+   "minutes": 25,
+   "kcal": 620.0,
+   "protein": 48.0,
+   "carbs": 45.0,
+   "fat": 24.0,
+   "fiber": 7.0,
+   "ingredients": [
+    "180 g salmón",
+    "200 g patata",
+    "150 g verduras variadas",
+    "10 g aceite de oliva",
+    "1 limón"
+   ],
+   "instructions": "Cuece o asa la patata y saltea las verduras. Haz el salmón a la plancha 4-5 min por lado y termina con un chorro de limón.",
+   "image": "assets/meals/meal_salmon_plancha.webp"
+  },
+  {
+   "id": "v064-salmon-horno-quinoa",
+   "name": "Salmón al horno con quinoa y brócoli",
+   "meal": "Comida",
+   "meals": [
+    "Comida",
+    "Cena"
+   ],
+   "tags": [
+    "pescetariana",
+    "pescado",
+    "sin_gluten",
+    "sin_lactosa"
+   ],
+   "minutes": 30,
+   "kcal": 640.0,
+   "protein": 47.0,
+   "carbs": 52.0,
+   "fat": 25.0,
+   "fiber": 8.0,
+   "ingredients": [
+    "180 g salmón",
+    "70 g quinoa en crudo",
+    "150 g brócoli",
+    "10 g aceite de oliva",
+    "Hierbas aromáticas"
+   ],
+   "instructions": "Hornea el salmón con hierbas y aceite unos 15 min a 200 °C. Cuece la quinoa y el brócoli al vapor y sirve junto.",
+   "image": "assets/meals/meal_salmon_horno_quinoa.webp"
+  },
+  {
+   "id": "v064-atun-plancha-arroz",
+   "name": "Atún fresco a la plancha con arroz y ensalada",
+   "meal": "Comida",
+   "meals": [
+    "Comida",
+    "Cena"
+   ],
+   "tags": [
+    "pescetariana",
+    "pescado",
+    "sin_gluten",
+    "sin_lactosa"
+   ],
+   "minutes": 20,
+   "kcal": 590.0,
+   "protein": 52.0,
+   "carbs": 55.0,
+   "fat": 16.0,
+   "fiber": 6.0,
+   "ingredients": [
+    "180 g atún fresco",
+    "70 g arroz en crudo",
+    "150 g ensalada",
+    "10 g aceite de oliva"
+   ],
+   "instructions": "Cuece el arroz. Marca el atún a la plancha 2-3 min por lado, dejándolo jugoso por dentro, y sirve con la ensalada aliñada.",
+   "image": "assets/meals/meal_atun_plancha_arroz.webp"
+  },
+  {
+   "id": "v064-tataki-atun",
+   "name": "Tataki de atún con aguacate y edamame",
+   "meal": "Comida",
+   "meals": [
+    "Comida",
+    "Cena"
+   ],
+   "tags": [
+    "pescetariana",
+    "pescado",
+    "sin_lactosa"
+   ],
+   "minutes": 15,
+   "kcal": 540.0,
+   "protein": 48.0,
+   "carbs": 28.0,
+   "fat": 24.0,
+   "fiber": 9.0,
+   "ingredients": [
+    "180 g atún fresco",
+    "80 g aguacate",
+    "100 g edamame",
+    "5 g semillas de sésamo",
+    "15 ml salsa de soja"
+   ],
+   "instructions": "Reboza el atún en sésamo y márcalo 30-45 s por lado; córtalo en láminas y sírvelo con aguacate, edamame cocido y salsa de soja.",
+   "image": "assets/meals/meal_tataki_atun.webp"
+  },
+  {
+   "id": "v064-pulpo-brasa",
+   "name": "Pata de pulpo a la brasa con boniato y guacamole casero",
+   "meal": "Comida",
+   "meals": [
+    "Comida",
+    "Cena"
+   ],
+   "tags": [
+    "pescetariana",
+    "pescado",
+    "sin_gluten",
+    "sin_lactosa"
+   ],
+   "minutes": 25,
+   "kcal": 560.0,
+   "protein": 42.0,
+   "carbs": 48.0,
+   "fat": 20.0,
+   "fiber": 10.0,
+   "ingredients": [
+    "200 g pulpo cocido",
+    "250 g boniato",
+    "100 g aguacate",
+    "1 tomate (120 g)",
+    "50 g cebolla",
+    "1 lima",
+    "5 g pimentón",
+    "10 g aceite de oliva"
+   ],
+   "instructions": "Asa el boniato y marca la pata de pulpo a la brasa o plancha fuerte. Chafa el aguacate con tomate, cebolla y lima para el guacamole y termina el pulpo con pimentón y aceite.",
+   "image": "assets/meals/meal_pulpo_brasa.webp"
+  },
+  {
+   "id": "v064-hamburguesa-brioche",
+   "name": "Hamburguesa a la plancha con pan brioche, cebolla y champiñones",
+   "meal": "Comida",
+   "meals": [
+    "Comida",
+    "Cena"
+   ],
+   "tags": [
+    "omnivora"
+   ],
+   "minutes": 20,
+   "kcal": 680.0,
+   "protein": 42.0,
+   "carbs": 48.0,
+   "fat": 34.0,
+   "fiber": 5.0,
+   "ingredients": [
+    "180 g ternera magra picada",
+    "1 pan brioche",
+    "100 g champiñones",
+    "50 g cebolla",
+    "5 g aceite de oliva"
+   ],
+   "instructions": "Forma la hamburguesa y hazla a la plancha al punto que te guste. Saltea cebolla y champiñones, tuesta el brioche y monta.",
+   "image": "assets/meals/meal_hamburguesa_brioche.webp"
+  },
+  {
+   "id": "v064-pasta-bolonesa",
+   "name": "Pasta a la boloñesa",
+   "meal": "Comida",
+   "meals": [
+    "Comida",
+    "Cena"
+   ],
+   "tags": [
+    "omnivora"
+   ],
+   "minutes": 30,
+   "kcal": 690.0,
+   "protein": 40.0,
+   "carbs": 82.0,
+   "fat": 22.0,
+   "fiber": 8.0,
+   "ingredients": [
+    "90 g pasta en crudo",
+    "150 g ternera magra picada",
+    "200 g tomate triturado",
+    "50 g cebolla",
+    "80 g zanahoria",
+    "10 g aceite de oliva",
+    "15 g queso parmesano"
+   ],
+   "instructions": "Sofríe cebolla y zanahoria, dora la ternera y añade el tomate; cocina la salsa 15 min. Cuece la pasta, mezcla y sirve con parmesano.",
+   "image": "assets/meals/meal_pasta_bolonesa.webp"
+  },
+  {
+   "id": "v064-tostada-aguacate-huevos",
+   "name": "Tostada con aguacate y 2 huevos cocidos",
+   "meal": "Desayuno",
+   "meals": [
+    "Desayuno"
+   ],
+   "tags": [
+    "vegetariana",
+    "sin_lactosa"
+   ],
+   "minutes": 10,
+   "kcal": 420.0,
+   "protein": 20.0,
+   "carbs": 32.0,
+   "fat": 24.0,
+   "fiber": 8.0,
+   "ingredients": [
+    "2 rebanadas pan integral",
+    "80 g aguacate",
+    "2 huevos",
+    "10 g semillas variadas"
+   ],
+   "instructions": "Cuece los huevos 9-10 min. Tuesta el pan, unta el aguacate chafado, coloca los huevos en rodajas y espolvorea las semillas.",
+   "image": "assets/meals/meal_tostada_aguacate_huevos.webp"
   }
  ],
  "exercises": [

@@ -1,6 +1,9 @@
 "use strict";
-/* Björn Fit PWA v0.6.3 — datos locales en este dispositivo, sin cuentas ni servidor.
-   v0.6.3: «Balance calórico del día» en Hoy, histórico persistente por día
+/* Björn Fit PWA v0.6.4 — datos locales en este dispositivo, sin cuentas ni servidor.
+   v0.6.4: 8 recetas predefinidas nuevas (salmón/atún/pulpo con tag
+   «pescado», hamburguesa brioche, pasta boloñesa y tostada de aguacate)
+   y foto empaquetada para la tortita y el batido de Ivan si no tienen
+   foto propia. v0.6.3: «Balance calórico del día» en Hoy, histórico persistente por día
    (S.history), programación semanal de recetas (días concretos o N días/semana),
    fibra opcional y dos recetas de Ivan sembradas una sola vez.
    v0.6.2: ingredientes por filas, detalle de carrera (desnivel, parciales,
@@ -299,6 +302,26 @@ function moveIngredientRow(rows,idx,dir){
   const tmp=out[idx]; out[idx]=out[j]; out[j]=tmp;
   return out;
 }
+/* Compatibilidad con la dieta del perfil (paridad con Android): las
+   propias/adaptadas siempre encajan; una pescetariana admite también
+   vegetariana/vegana y una vegetariana admite vegana. */
+function recipeDietOk(recipe,diet){
+  if(!recipe||recipe.custom||!diet||diet==="omnivora") return true;
+  const tags=recipe.tags||[];
+  if(diet==="vegana") return tags.includes("vegana");
+  if(diet==="vegetariana") return tags.includes("vegetariana")||tags.includes("vegana");
+  if(diet==="pescetariana") return tags.includes("pescetariana")||
+    tags.includes("vegetariana")||tags.includes("vegana");
+  return tags.includes(diet); /* sin_gluten, sin_lactosa */
+}
+/* Ingredientes a evitar: busca en nombre, ingredientes y tags, así
+   «pescado» marca/excluye salmón, atún y pulpo (v0.6.4) aunque la
+   palabra no salga en la receta. avoid = lista ya en minúsculas. */
+function recipeHasAvoid(recipe,avoid){
+  const hay=((recipe.name||"")+" "+(recipe.ingredients||[]).join(" ")+" "+
+    (recipe.tags||[]).join(" ").replace(/_/g," ")).toLowerCase();
+  return (avoid||[]).some(a=>a&&hay.includes(a));
+}
 /* v0.6.3: recetas de Ivan sembradas una sola vez (IDs estables). La tortita
    lleva los macros que dio Ivan; el batido, una estimación editable con nota.
    Ambas programadas todos los días (desayuno y snack/merienda). */
@@ -311,7 +334,7 @@ const SEEDED_IVAN_RECIPES=[
    note:"",macrosEstimated:false,
    ingredients:["100 g tortita de avena","crema de cacahuete","arándanos"],
    instructions:"Unta la crema de cacahuete sobre la tortita de avena y añade los arándanos por encima.",
-   image:"",custom:true,adaptedFrom:null,createdAt:null,updatedAt:null},
+   image:"assets/meals/meal_tortita_avena.webp",custom:true,adaptedFrom:null,createdAt:null,updatedAt:null},
   {id:"ivan-batido-proteina",
    name:"Batido de proteína",
    meal:"Snack",meals:["Snack"],tags:[],minutes:0,
@@ -321,7 +344,7 @@ const SEEDED_IVAN_RECIPES=[
    macrosEstimated:true,
    ingredients:["30 g proteína en polvo","400 g leche de almendra"],
    instructions:"Mezcla la proteína en polvo con la leche de almendra hasta que se disuelva bien.",
-   image:"",custom:true,adaptedFrom:null,createdAt:null,updatedAt:null},
+   image:"assets/meals/meal_batido_proteina.webp",custom:true,adaptedFrom:null,createdAt:null,updatedAt:null},
 ];
 /* Siembra idempotente: si el flag ya está puesto no toca nada (ni resucita
    recetas borradas); si no, añade solo las que falten por id sin pisar una
@@ -337,6 +360,29 @@ function applySeededIvanRecipes(customRecipes,alreadySeeded){
     list.push(copy); added.push(copy);
   });
   return {recipes:list,seeded:true,added};
+}
+/* v0.6.4: foto empaquetada para la tortita y el batido de Ivan ya
+   sembrados sin imagen. Se asigna una sola vez (flag
+   seededIvanImagesV064) y solo si la receta existe y no tiene foto:
+   una foto propia (data:) o cualquier otra imagen se respeta, las
+   ediciones no se tocan (solo cambia image) y una receta borrada no
+   resucita. Si después quita la foto, el flag evita reasignarla.
+   Pura: no muta la lista ni las recetas de entrada. */
+const SEEDED_IVAN_RECIPE_IMAGES={
+  "ivan-tortita-avena":"assets/meals/meal_tortita_avena.webp",
+  "ivan-batido-proteina":"assets/meals/meal_batido_proteina.webp",
+};
+function applySeededIvanRecipeImages(customRecipes,alreadyAssigned){
+  const list=Array.isArray(customRecipes)?customRecipes.slice():[];
+  if(alreadyAssigned) return {recipes:list,assigned:true,changed:[]};
+  const changed=[];
+  const recipes=list.map(r=>{
+    const image=r&&SEEDED_IVAN_RECIPE_IMAGES[r.id];
+    if(!image||r.image) return r;
+    changed.push(r.id);
+    return {...r,image};
+  });
+  return {recipes,assigned:true,changed};
 }
 /* RECIPE-PURE-END */
 /* BALANCE-PURE-START: balance calórico e histórico por día (sin DOM).
@@ -466,7 +512,7 @@ function defaultWorkoutDays(){
 function defaultState(){
   return {version:1,onboarded:false,
     profile:{name:"",sex:"female",age:35,height:165,weight:65,activity:1.55,adjust:-10,protein:2.0,fat:0.8,diet:"omnivora",avoid:"",meals:4,model:"female"},
-    photo:null,plan:null,foodLog:[],shopping:[],customRecipes:[],recipeSchedules:{},seededIvanRecipesV063:false,history:{},workoutDays:defaultWorkoutDays(),sessions:[],weights:[],activeSession:null,runPlans:[],runs:[],health:{days:{},workouts:[],lastSync:null,source:""}};
+    photo:null,plan:null,foodLog:[],shopping:[],customRecipes:[],recipeSchedules:{},seededIvanRecipesV063:false,seededIvanImagesV064:false,history:{},workoutDays:defaultWorkoutDays(),sessions:[],weights:[],activeSession:null,runPlans:[],runs:[],health:{days:{},workouts:[],lastSync:null,source:""}};
 }
 let S;
 try{ S = Object.assign(defaultState(), JSON.parse(localStorage.getItem(LS_KEY)||"null")||{}); }
@@ -504,8 +550,8 @@ function eligibleRecipes(meal){
   const avoid=S.profile.avoid.toLowerCase().split(",").map(x=>x.trim()).filter(Boolean);
   let list=allRecipes().filter(r=>recipeFitsMeal(r,meal));
   const diet=S.profile.diet;
-  if(diet!=="omnivora"){ const f=list.filter(r=>r.custom||r.tags.includes(diet)); if(f.length) list=f; }
-  const f2=list.filter(r=>!avoid.some(a=>(r.name+" "+r.ingredients.join(" ")).toLowerCase().includes(a)));
+  if(diet!=="omnivora"){ const f=list.filter(r=>recipeDietOk(r,diet)); if(f.length) list=f; }
+  const f2=list.filter(r=>!recipeHasAvoid(r,avoid));
   return f2.length?f2:list;
 }
 function slotsFor(meals){
@@ -569,6 +615,12 @@ function ensureSeededIvanRecipes(){
   S.customRecipes=res.recipes;
   const flagChanged=S.seededIvanRecipesV063!==true;
   S.seededIvanRecipesV063=true;
+  /* v0.6.4: foto para tortita/batido ya sembrados sin imagen (una vez,
+     sin pisar foto propia ni resucitar borradas). */
+  const imgRes=applySeededIvanRecipeImages(S.customRecipes,S.seededIvanImagesV064===true);
+  S.customRecipes=imgRes.recipes;
+  const imgFlagChanged=S.seededIvanImagesV064!==true;
+  S.seededIvanImagesV064=true;
   if(res.added.length&&S.plan&&Array.isArray(S.plan.days)){
     const slots=slotsFor(S.profile.meals), today=todayStr();
     if(!Array.isArray(S.plan.warnings)) S.plan.warnings=[];
@@ -591,7 +643,7 @@ function ensureSeededIvanRecipes(){
       });
     });
   }
-  if(res.added.length||flagChanged) save();
+  if(res.added.length||flagChanged||imgRes.changed.length||imgFlagChanged) save();
   return res;
 }
 function mealMacros(m){ const r=recipeById(m.recipeId); if(!r) return {kcal:0,protein:0,carbs:0,fat:0,fiber:0};
@@ -623,9 +675,9 @@ function parseIngredient(line,serving){
 }
 function categoryOf(name){
   const n=name.toLowerCase();
-  if(/pollo|pavo|ternera|huevo|salmón|merluza|atún|tofu|tempeh|yogur|queso|leche|claras|fiambre/.test(n)) return "Proteína y lácteos";
-  if(/arroz|pasta|avena|pan|quinoa|cuscús|fideos|granola|pita|patata|boniato|lentejas|garbanzos/.test(n)) return "Despensa";
-  if(/aceite|miel|tahini|nueces|cacahuete|proteína|curry|cúrcuma|pimentón|soja|limón/.test(n)) return "Condimentos y extras";
+  if(/pollo|pavo|ternera|huevo|salmón|merluza|atún|pulpo|edamame|tofu|tempeh|yogur|queso|leche|claras|fiambre/.test(n)) return "Proteína y lácteos";
+  if(/arroz|pasta|avena|pan|brioche|quinoa|cuscús|fideos|granola|pita|patata|boniato|lentejas|garbanzos/.test(n)) return "Despensa";
+  if(/aceite|miel|tahini|nueces|cacahuete|proteína|curry|cúrcuma|pimentón|soja|sésamo|semillas|hierbas|limón|lima/.test(n)) return "Condimentos y extras";
   return "Fruta y verdura";
 }
 function regenerateShopping(){
@@ -665,7 +717,10 @@ function avatarHtml(size){ return S.photo?`<img class="avatar" style="width:${si
   :`<div class="avatar avatar-ph" style="width:${size}px;height:${size}px" aria-hidden="true">👤</div>`; }
 function macroChips(m){ return `<div class="macro"><span class="chip"><b>${fmt(m.kcal)}</b> kcal</span><span class="chip">Proteína <b>${fmt(m.protein)} g</b></span><span class="chip">Hidratos <b>${fmt(m.carbs)} g</b></span><span class="chip">Grasa <b>${fmt(m.fat)} g</b></span>${m.fiber?`<span class="chip">Fibra <b>${fmt(m.fiber)} g</b></span>`:""}</div>`; }
 function recipeImgHtml(r,cls){
-  return r.image?`<img class="${cls}" src="${esc(r.image)}" alt="Foto del plato: ${esc(r.name)}" loading="lazy">`
+  /* v0.6.4: las imágenes nuevas van incrustadas (data URI) porque el
+     conector de GitHub no publica binarios; se resuelve por ruta. */
+  const src=r.image&&window.BJORN_MEAL_IMAGES_V064&&window.BJORN_MEAL_IMAGES_V064[r.image]||r.image;
+  return r.image?`<img class="${cls}" src="${esc(src)}" alt="Foto del plato: ${esc(r.name)}" loading="lazy">`
     :`<div class="${cls} recipe-ph" aria-hidden="true">🍽️</div>`;
 }
 function recipeBadge(r){
@@ -691,7 +746,7 @@ function showRecipe(id,serving=1,backDate=null,backIdx=null){
   const schedule=scheduleOf(r);
   openSheet(`${recipeImgHtml(r,"hero")}
     <h2>${esc(r.name)} ${recipeBadge(r)}</h2>
-    <p class="sub">${esc(recipeMealsOf(r).join(" · "))}${r.minutes?" · "+r.minutes+" min":""} · ${origin}</p>
+    <p class="sub">${esc(recipeMealsOf(r).join(" · "))}${r.minutes?" · "+r.minutes+" min":""} · ${origin}${(r.tags||[]).length?" · "+esc(r.tags.join(" · ").replace(/_/g," ")):""}</p>
     <p class="small-text" style="margin:0">Por ración${serving!==1?` (en tu plan: ración ×${fmt(serving,2)})`:""}:</p>
     ${macroChips({kcal:r.kcal,protein:r.protein,carbs:r.carbs,fat:r.fat,fiber:r.fiber||0})}
     ${r.note?`<p class="small-text">ℹ️ ${esc(r.note)}</p>`:""}
@@ -757,8 +812,8 @@ function recipePickerListHtml(date,idx,query){
   if(!list.length) return `<div class="card">Ninguna receta de ${esc(m.slot.toLowerCase())} coincide con «${esc(query)}». Crea una en la pestaña Recetas.</div>`;
   return list.map(r=>{
     const serving=servingFor(r,m.slot), isCurrent=r.id===m.recipeId;
-    const dietOk=S.profile.diet==="omnivora"||r.custom||r.tags.includes(S.profile.diet);
-    const hasAvoid=avoid.some(a=>(r.name+" "+r.ingredients.join(" ")).toLowerCase().includes(a));
+    const dietOk=recipeDietOk(r,S.profile.diet);
+    const hasAvoid=recipeHasAvoid(r,avoid);
     return `<div class="card picker-item ${isCurrent?"picker-current":""}">
       <div class="row">${recipeImgHtml(r,"thumb")}
         <div class="grow"><h3>${esc(r.name)} ${recipeBadge(r)}${isCurrent?' <span class="badge badge-ok">Actual</span>':""}</h3>
@@ -1633,7 +1688,7 @@ function viewPerfil(){
     <p class="small-text">Tus recorridos GPS se guardan <b>solo en este móvil</b> (localStorage), igual que el resto de tus datos: Björn Fit no tiene servidor ni cuentas y no sube tus carreras a ningún sitio. Lo único que se descarga de internet son las teselas del mapa de OpenStreetMap para dibujar el fondo; eso muestra a OpenStreetMap la zona aproximada del mapa que estás viendo (como cualquier web con mapa), pero no tu recorrido ni tu identidad. Ojo: la copia JSON exportada sí incluye tus carreras y recorridos, así que guárdala como un archivo privado.</p></div>
   <div class="card"><h3>Acerca de Björn Fit</h3>
     <img class="promo" src="assets/promo_bjorn_fit.webp" alt="Foto promocional de Björn Fit" loading="lazy">
-    <p class="small-text">Imagen promocional aportada por Ivan. Fotos de comidas y ejercicios generadas con IA a partir de fotos aportadas por Ivan; la técnica mostrada es orientativa y no sustituye instrucción profesional. Björn Fit PWA v0.6.3 · funciona sin conexión tras la primera carga (el mapa de running necesita conexión para descargar teselas de © OpenStreetMap contributors).</p></div>
+    <p class="small-text">Imagen promocional aportada por Ivan. Fotos de comidas y ejercicios generadas con IA a partir de fotos aportadas por Ivan; la técnica mostrada es orientativa y no sustituye instrucción profesional. Björn Fit PWA v0.6.4 · funciona sin conexión tras la primera carga (el mapa de running necesita conexión para descargar teselas de © OpenStreetMap contributors).</p></div>
   <button class="danger" style="width:100%" onclick="wipeData()">Borrar todos mis datos</button>`;
 }
 function saveProfile(){
@@ -1654,7 +1709,7 @@ function onPhoto(input){
 function delPhoto(){ S.photo=null; save(); render(); }
 function exportJSON(){
   refreshHistorySnapshot(); /* la copia lleva el snapshot de hoy al día */
-  const blob=new Blob([JSON.stringify({app:"BjornFitPWA",version:1,appVersion:"0.6.3",exportedAt:new Date().toISOString(),state:S},null,1)],{type:"application/json"});
+  const blob=new Blob([JSON.stringify({app:"BjornFitPWA",version:1,appVersion:"0.6.4",exportedAt:new Date().toISOString(),state:S},null,1)],{type:"application/json"});
   const a=document.createElement("a"); a.href=URL.createObjectURL(blob);
   a.download="bjornfit-copia-"+todayStr()+".json"; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),4000);
 }
